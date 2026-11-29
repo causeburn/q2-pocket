@@ -11,18 +11,13 @@ import (
 )
 
 // settings is .pocket/config.json. Missing choices take their defaults: Up Next's first upNextFirst
-// episodes downloaded, played episodes kept, the sync one-way. Every ad removal (adverts, sponsor
-// reads, self-promotion, copies compared) is always on (the user's, 2026-11-15: on by default;
-// 2026-11-16: they had come unticked, so always on, ticked, and no switch turns them off).
+// episodes downloaded, played episodes kept, the sync one-way. The ad removals aren't among them:
+// they are the app's own until it stops (removals), every one on at each start.
 type settings struct {
 	Key         string `json:"web_key"`      // the QR code's: signs a browser in
 	PIN         string `json:"pin"`          // the Q2's screen's, typed with the address
 	IdleMinutes int    `json:"idle_minutes"` // stop by itself after this long unused (0: never)
 
-	Ads          bool `json:"remove_ads"`
-	Sponsors     bool `json:"remove_sponsor_reads"`
-	SelfPromo    bool `json:"remove_self_promotion"`
-	Copy         bool `json:"compare_copies"`
 	UpNext       int  `json:"download_up_next"`    // Up Next kept downloaded: -1 all, else its first this many
 	NextCount    int  `json:"download_next_count"` // Download Next's: the next this many of Up Next not on the Q2
 	DeletePlayed bool `json:"delete_played"`
@@ -68,12 +63,43 @@ func (s settings) nextCount() int {
 
 // settingsVersion 2: Up Next's default became its first upNextFirst, not all of it, so a config
 // saved before (which holds the old default, -1) takes the new one once. 3: every ad removal on
-// (the user's, 2026-11-15), self-promotion's too, once.
+// (the user's, 2026-11-15), self-promotion's too, once; the removals have since left the config
+// (removals), so an older one's are passed over.
 const settingsVersion = 3
 
 func defaults() settings {
-	return settings{IdleMinutes: 15, Ads: true, Sponsors: true, SelfPromo: true, Copy: true, UpNext: upNextFirst,
-		NextCount: nextFirst}
+	return settings{IdleMinutes: 15, UpNext: upNextFirst, NextCount: nextFirst}
+}
+
+// removals is the ad removals (adverts, sponsor reads, self-promotion, copies compared) as they stand
+// until Pocket stops. The user's (2026-11-15: on by default; 2026-11-16: always on, no switch;
+// 2026-11-29): every one on at each start and locked; Allow Ads This Time on the phone page unlocks
+// them, so any may be turned off, and turning Pocket off and on puts every one back on. Never saved.
+type removals struct {
+	Allowed                        bool // Allow Ads This Time pressed: the removals may be turned off
+	Ads, Sponsors, SelfPromo, Copy bool
+}
+
+// allRemovals is every removal on, locked: each start's.
+func allRemovals() removals {
+	return removals{Ads: true, Sponsors: true, SelfPromo: true, Copy: true}
+}
+
+// all is whether every removal is on.
+func (r removals) all() bool { return r.Ads && r.Sponsors && r.SelfPromo && r.Copy }
+
+func (a *app) removals() removals {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.rm
+}
+
+// setRemovals applies fn to the removals, for as long as Pocket runs.
+func (a *app) setRemovals(fn func(*removals)) removals {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	fn(&a.rm)
+	return a.rm
 }
 
 // loadSettings reads config.json, making the key and PIN the first time; they stay, so a phone
@@ -98,9 +124,6 @@ func loadSettings(dir string) settings {
 			s.UpNext = upNextFirst
 		}
 		s.Version, dirty = settingsVersion, true
-	}
-	if !s.Ads || !s.Sponsors || !s.SelfPromo || !s.Copy {
-		s.Ads, s.Sponsors, s.SelfPromo, s.Copy, dirty = true, true, true, true, true
 	}
 	if dirty {
 		saveSettings(dir, s)
@@ -128,11 +151,12 @@ func (a *app) change(fn func(*settings)) error {
 	return saveSettings(a.opts.dir, s)
 }
 
-// cleanSettings is the settings as the cleaner takes them: every removal on, always.
+// cleanSettings is the settings as the cleaner takes them: the removals as they stand (every one on
+// unless allowed off this time).
 func (a *app) cleanSettings() clean.Settings {
-	s := a.settings()
-	return clean.Settings{Ads: true, Sponsors: true, SelfPromo: true, Copy: true, YouTubeFallback: s.YouTubeFallback,
-		YouTubeKey: s.YouTubeKey, SpotifyID: s.SpotifyID, SpotifySecret: s.SpotifySecret}
+	s, r := a.settings(), a.removals()
+	return clean.Settings{Ads: r.Ads, Sponsors: r.Sponsors, SelfPromo: r.SelfPromo, Copy: r.Copy,
+		YouTubeFallback: s.YouTubeFallback, YouTubeKey: s.YouTubeKey, SpotifyID: s.SpotifyID, SpotifySecret: s.SpotifySecret}
 }
 
 // The Pocket Casts session is .pocket/account.json: tokens, never the password.

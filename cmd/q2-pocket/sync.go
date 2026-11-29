@@ -64,6 +64,10 @@ type syncState struct {
 	// it does, and takes it off this list.
 	Off  map[string]bool `json:"kept_off,omitempty"`
 	Next int             `json:"download_next,omitempty"` // Download Next: this many more still to be asked for
+	// Starred's Download All and Download Next (the user's, 2026-11-29), as Up Next's: all of it still
+	// to be asked for, and this many more
+	StarAll  bool `json:"starred_download_all,omitempty"`
+	StarNext int  `json:"starred_download_next,omitempty"`
 	// The Q2's own Up Next (order.go): its order, by Pocket Casts id; the account's Up Next at the last
 	// sync; and those the Q2 played to their end while the account's still has them.
 	Order    []string        `json:"q2_up_next,omitempty"`
@@ -239,13 +243,16 @@ func (s *syncer) once(ctx context.Context) {
 	s.mu.Lock()
 	s.upnext, s.upAt = up, time.Now()
 	s.mu.Unlock()
-	s.starred(ctx)
+	starred, starredOK := s.starred(ctx)
 	s.save()
 	s.mu.Lock() // the account and the Q2 agree: synced (the app opens on it, menu)
 	s.at, s.err = time.Now(), ""
 	s.mu.Unlock()
 	logf("synced: %d in Up Next, %d in progress", len(up), len(inprog))
-	s.download(ctx, up)
+	looked := s.download(ctx, up)
+	if starredOK {
+		s.downloadStarred(ctx, starred, looked)
+	}
 	s.letDownloads()
 	s.transcripts(ctx)
 	s.save()
@@ -422,8 +429,9 @@ func cmpOr(a, b string) string {
 // deleted: keptOff; the user's, 2026-11-15: a cancelled episode that crashed Pocket was fetched again
 // by the next sync, and crashed it again): a press on it fetches it. A sync looks up at
 // most newPerSync episodes the library doesn't have yet (their shows fetched first), and asks for
-// another sync soon while more are left: a long Up Next takes a while, places first.
-func (s *syncer) download(ctx context.Context, up []pocketcasts.Episode) {
+// another sync soon while more are left: a long Up Next takes a while, places first. It gives how
+// many it looked up.
+func (s *syncer) download(ctx context.Context, up []pocketcasts.Episode) int {
 	s.leftUpNext(up)
 	n, looked, all := s.a.settings().UpNext, 0, s.allPending()
 	s.mu.Lock()
@@ -450,7 +458,7 @@ func (s *syncer) download(ctx context.Context, up []pocketcasts.Episode) {
 			if looked == newPerSync {
 				s.again()
 				s.setNext(next)
-				return
+				return looked
 			}
 			looked++
 			ep, err = s.episode(ctx, e)
@@ -472,6 +480,95 @@ func (s *syncer) download(ctx context.Context, up []pocketcasts.Episode) {
 			s.downloadAll(false)
 		}
 	}
+	return looked
+}
+
+// downloadStarred is Starred's Download All and Download Next (the user's, 2026-11-29): every starred
+// episode not on the Q2 yet, once, or the next few of them in the list's order; never one the user
+// kept off the Q2 (keptOff). They aren't Up Next's (Queued), so leaving Up Next doesn't cancel them.
+// looked is the episodes new to the library this sync has looked up already: newPerSync in all,
+// another sync soon for the rest.
+func (s *syncer) downloadStarred(ctx context.Context, eps []pocketcasts.Episode, looked int) {
+	s.mu.Lock()
+	all, next := s.st.StarAll, s.st.StarNext
+	s.mu.Unlock()
+	if !all && next == 0 {
+		return
+	}
+	for _, e := range eps {
+		if !all && next == 0 || ctx.Err() != nil {
+			break
+		}
+		if e.Show() == pocketcasts.FilesPodcast {
+			continue
+		}
+		ep, err := s.a.lib.PCEpisode(e.Show(), e.UUID)
+		if err != nil {
+			if looked >= newPerSync {
+				s.again()
+				s.setStarNext(next)
+				return
+			}
+			looked++
+			ep, err = s.episode(ctx, e)
+		}
+		if err != nil || ep.OnCard || ep.Job != nil || s.keptOff(ep.Key+":"+ep.EID) {
+			continue
+		}
+		if !all {
+			next--
+		}
+		s.a.lib.DL.Queue(ep.Key, ep.EID)
+	}
+	if ctx.Err() == nil { // the whole list gone through: done
+		s.setStarNext(0)
+		if all {
+			s.starAll(false)
+		}
+	}
+}
+
+// starAll turns Starred's Download All on (and asks for a sync) or off.
+func (s *syncer) starAll(on bool) {
+	s.mu.Lock()
+	s.st.StarAll = on
+	s.mu.Unlock()
+	s.save()
+	if on {
+		s.kick()
+	}
+}
+
+// starAllPending is whether Starred's Download All is still asking for its episodes.
+func (s *syncer) starAllPending() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.st.StarAll
+}
+
+// setStarNext is Starred's Download Next count still to go, saved.
+func (s *syncer) setStarNext(n int) {
+	s.mu.Lock()
+	changed := s.st.StarNext != n
+	s.st.StarNext = n
+	s.mu.Unlock()
+	if changed {
+		s.save()
+	}
+}
+
+// starNext is Starred's Download Next: the next n starred episodes not on the Q2 yet, asked for by
+// the next sync (now).
+func (s *syncer) starNext(n int) {
+	s.setStarNext(n)
+	s.kick()
+}
+
+// starNextPending is Starred's Download Next count still to go.
+func (s *syncer) starNextPending() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.st.StarNext
 }
 
 // fromShow is an episode of the account (Up Next, a list) with the address its show's full list on
@@ -1070,16 +1167,17 @@ func (s *syncer) wait() time.Duration {
 // in /tmp/q2-star, "<1|0>\t<path>", and shows the star from /tmp/q2-starred, the paths of the
 // downloaded episodes Pocket Casts has starred.
 
-// starred writes /tmp/q2-starred from the account's Starred list.
-func (s *syncer) starred(ctx context.Context) {
+// starred writes /tmp/q2-starred from the account's Starred list, and gives the list (ok: fetched).
+func (s *syncer) starred(ctx context.Context) ([]pocketcasts.Episode, bool) {
 	done := clean.Exclusive()
 	eps, err := s.a.pc.Starred(ctx)
 	done()
 	if err != nil {
-		return
+		return nil, false
 	}
 	s.setList("starred", eps, nil)
 	s.writeStarred(eps)
+	return eps, true
 }
 
 func (s *syncer) writeStarred(eps []pocketcasts.Episode) {

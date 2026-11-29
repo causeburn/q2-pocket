@@ -35,9 +35,9 @@ button.quiet, .button.quiet { background: transparent; color: var(--accent); bor
 button.bad { background: transparent; color: var(--bad); border: 1px solid var(--line); }
 button.icon { padding: 6px 10px; background: transparent; color: var(--muted); border: 1px solid var(--line); }
 button:disabled { opacity: 0.5; cursor: default; }
-#upnextAll { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
-#upnextAll:empty { display: none; }
-#upnextAll .group { display: inline-flex; gap: 6px; align-items: center; }
+#upnextAll, #listAll { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+#upnextAll:empty, #listAll:empty { display: none; }
+#upnextAll .group, #listAll .group { display: inline-flex; gap: 6px; align-items: center; }
 select.count { flex: 0 0 auto; width: auto; padding: 8px 10px; border-radius: 999px; }
 .bar { height: 4px; background: var(--line); border-radius: 2px; margin-top: 6px; overflow: hidden; }
 .bar > i { display: block; height: 100%; background: var(--accent); }
@@ -132,6 +132,7 @@ nav button.on { background: var(--ink); color: var(--bg); border-color: var(--in
 
     <section id="list" class="view hidden">
       <p class="muted" id="listNote"></p>
+      <div id="listAll"></div>
       <form class="add" onsubmit="return false" style="margin-bottom:8px"><input id="listSearch" type="search" placeholder="Find by title or show" autocomplete="off" autocapitalize="off"></form>
       <div class="filters" id="listFilters"></div>
       <div class="pager" id="listPagerTop"></div>
@@ -153,7 +154,7 @@ nav button.on { background: var(--ink); color: var(--bg); border-color: var(--in
       <div class="card" id="accountCard"></div>
       <h2>Ads &amp; Sponsors</h2>
       <div class="card">
-        <div class="sub">Always on: every episode is checked for all of these as it downloads.</div>
+        <div class="field" id="adsLock"></div>
         <label class="switch"><input type="checkbox" id="setAds" checked disabled><span class="grow"><b>Remove ads</b><br><span class="sub">The ads a podcast's host stitches in as it serves an episode: found in the MP3's own frames, by comparing copies and episodes, and learned as they come back.</span></span></label>
         <label class="switch"><input type="checkbox" id="setSponsors" checked disabled><span class="grow"><b>Remove sponsor reads</b><br><span class="sub">Read into the episode itself: from SponsorBlock (the episode's YouTube video or Spotify episode), its transcript and its chapters. An episode with a YouTube video comes from YouTube, which puts no ads in, its sponsor reads cut by SponsorBlock and the video's own captions.</span></span></label>
         <label class="switch"><input type="checkbox" id="setSelfPromo" checked disabled><span class="grow"><b>Also self-promotion</b><br><span class="sub">A show's plugs for itself, where SponsorBlock marks them.</span></span></label>
@@ -518,20 +519,21 @@ function renderDownloads(box, dl) {
   box.append(row(more.join(" · "), (dl.active || []).length ? "" : "Downloads", {buttons: btns}));
 }
 
-function renderUpNextTools(d) {
-  const all = $("upnextAll");
+// Download All and Download Next, Up Next's (name "") and Starred's ("starred", the user's, 2026-11-29)
+function renderDownloadTools(all, d, name) {
   if (all.contains(document.activeElement) && document.activeElement.tagName === "SELECT") return; // being picked
   all.replaceChildren();
   if (d.loading || !d.all) return;
+  const ask = name === "starred" ? "Download every starred episode that isn't on the Q2 yet?" : "Download every episode in Up Next that isn't on the Q2 yet?";
   all.append(button(d.downloadingAll ? "Stop Downloading All" : "Download All", "quiet", async () => {
-    if (!d.downloadingAll && !confirm("Download every episode in Up Next that isn't on the Q2 yet?")) return;
-    toast((await api("pc/downloadall", {})).message);
+    if (!d.downloadingAll && !confirm(ask)) return;
+    toast((await api("pc/downloadall", {name})).message);
     refresh();
   }));
-  // Download Next (the user's, 2026-11-15): the next few of Up Next not on the Q2 yet, after those it keeps downloaded
+  // Download Next (the user's, 2026-11-15): the next few not on the Q2 yet (Up Next's after those it keeps downloaded)
   if (d.nextLeft > 0) {
     all.append(button("Stop Downloading the Next " + d.nextLeft, "quiet", async () => {
-      toast((await api("pc/downloadnext", {count: 0})).message);
+      toast((await api("pc/downloadnext", {count: 0, name})).message);
       refresh();
     }));
     return;
@@ -553,7 +555,7 @@ function renderUpNextTools(d) {
   };
   const next = button("Download Next", "quiet", async () => {
     nextPick = Number(pick.value);
-    toast((await api("pc/downloadnext", {count: nextPick})).message);
+    toast((await api("pc/downloadnext", {count: nextPick, name})).message);
     refresh();
   });
   const group = el("span", "group"); // the count beside its button, wrapping with it
@@ -565,7 +567,7 @@ function renderUpNext(d) {
   upPage = d.page || 0;
   renderDownloads($("upnextDl"), d.downloads);
   $("upnextNote").textContent = d.loading ? "Asking Pocket Casts…" : upFilter || upQuery ? d.total + " of " + plural(d.all, "episode") : plural(d.all, "episode");
-  renderUpNextTools(d);
+  renderDownloadTools($("upnextAll"), d, "");
   if (d.loading || !d.all) $("upnextFilters").replaceChildren();
   else filters($("upnextFilters"), PC_FILTERS, upFilter, f => { upFilter = f; upPage = 0; refreshNow(); });
   pagers($("upnextPagerTop"), $("upnextPager"), d, n => { upPage = n; });
@@ -580,6 +582,8 @@ function renderList(d) {
   const list = $("listItems");
   list.replaceChildren();
   $("listNote").textContent = d.error ? d.error : d.loading ? "Asking Pocket Casts…" : listFilter || listQuery ? d.total + " of " + plural(d.all, "episode") : "";
+  if (listName === "starred") renderDownloadTools($("listAll"), d, "starred");
+  else $("listAll").replaceChildren();
   if (d.loading || !d.all) $("listFilters").replaceChildren();
   else filters($("listFilters"), PC_FILTERS, listFilter, f => { listFilter = f; listPage = 0; refreshNow(); });
   pagers($("listPagerTop"), $("listPager"), d, n => { listPage = n; });
@@ -673,8 +677,42 @@ async function renderDiscover() {
 
 // Settings
 
+// Ads & Sponsors (the user's, 2026-11-29): every removal on and locked each time Pocket starts; Allow
+// Ads This Time unlocks them, to untick any, until Pocket is turned off and on again
+const REMOVALS = [["setAds", "ads"], ["setSponsors", "sponsors"], ["setSelfPromo", "selfPromo"], ["setCopy", "copy"]];
+
+function renderRemovals(s) {
+  for (const [id, key] of REMOVALS) {
+    $(id).checked = s[key];
+    $(id).disabled = !s.adsAllowed;
+  }
+  const box = $("adsLock"), line = el("div", "line");
+  const allow = async on => {
+    await api("pc/settings", {allowAds: on});
+    toast(on ? "Ads allowed until Pocket is turned off" : "Every removal is on again");
+    renderSettings();
+  };
+  if (!s.adsAllowed) {
+    line.append(button("Allow Ads This Time", "quiet", () => allow(true)));
+    box.replaceChildren(el("span", "sub", "On each time Pocket starts: every episode is checked for all of these as it downloads. To turn any off, allow ads this time; once Pocket is turned off and on again, every one is back on."), line);
+    return;
+  }
+  line.append(button("Turn Every Removal Back On", "quiet", () => allow(false)));
+  box.replaceChildren(el("span", "warn", "Ads allowed this time: untick what to let through. Every removal is back on once Pocket is turned off and on again."), line);
+}
+for (const [id, key] of REMOVALS) {
+  $(id).onchange = async e => {
+    const body = {};
+    body[key] = e.target.checked;
+    try { await api("pc/settings", body); toast(e.target.checked ? "On" : "Off until Pocket is turned off"); }
+    catch (err) { toast(err.message); }
+    renderSettings();
+  };
+}
+
 async function renderSettings() {
   const s = await api("pc/settings");
+  renderRemovals(s);
   $("setDeletePlayed").checked = s.deletePlayed;
   $("setTwoWay").checked = s.twoWay;
   $("setYouTubeFallback").checked = s.youtubeFallback;

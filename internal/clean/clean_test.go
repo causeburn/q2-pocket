@@ -61,7 +61,7 @@ func TestClean(t *testing.T) {
 	os.WriteFile(part, first, 0o644)
 	c := &Cleaner{Dir: dir, Fetch: srv.Client(), API: srv.Client(), Agent: "test",
 		PC:       pocketcasts.New(srv.Client(), "test", pocketcasts.Token{}),
-		Settings: func() Settings { return Settings{Ads: true, Sponsors: true, Copy: true} }}
+		Settings: func() Settings { return every }}
 	var notes []string
 	e := Episode{Key: "k", EID: "e", Show: "S", Title: "T", URL: srv.URL + "/ep.mp3"}
 	ed, err := c.Clean(context.Background(), part, e, func(s string) { notes = append(notes, s) })
@@ -138,12 +138,57 @@ func TestNotMP3(t *testing.T) {
 	dir := t.TempDir()
 	part := filepath.Join(dir, "ep.part")
 	os.WriteFile(part, bytes.Repeat([]byte("m4a? "), 4000), 0o644)
-	c := &Cleaner{Dir: dir, Settings: func() Settings { return Settings{Ads: true} }}
+	c := &Cleaner{Dir: dir, Settings: func() Settings { return every }}
 	if ed, err := c.Clean(context.Background(), part, Episode{Key: "k", EID: "e"}, func(string) {}); ed != nil || err != nil {
 		t.Fatal(ed, err)
 	}
 	if r := Load(dir, "k", "e"); r == nil || r.Summary() != "Not an MP3: left as it came" {
 		t.Errorf("%+v", r)
+	}
+}
+
+// every is every removal on: the app's at each start.
+var every = Settings{Ads: true, Sponsors: true, SelfPromo: true, Copy: true}
+
+// Ads allowed this time (the user's, 2026-11-29): the report keeps what was let through and its row
+// says so, and it isn't Ads Not Removed (the user's choice, as a YouTube copy nothing could check).
+// With neither ads nor sponsor reads to remove, the episode isn't checked, but still has its report.
+func TestAllowedThisTime(t *testing.T) {
+	if l := every.Left(); len(l) != 0 {
+		t.Fatalf("every removal on: %v", l)
+	}
+	for _, c := range []struct {
+		set  Settings
+		rep  Report
+		want string
+	}{
+		{Settings{Ads: true, SelfPromo: true, Copy: true}, Report{Cuts: []Cut{{0, 4, "ad", ""}}},
+			"1 ad cut (4 s) · Ads allowed: sponsor reads and self-promotion left in"},
+		{Settings{Ads: true, Sponsors: true, SelfPromo: true}, Report{}, "No ads found · Ads allowed: no second copy compared"},
+		{Settings{Sponsors: true, SelfPromo: true, Copy: true}, Report{}, "Ads allowed: ads left in"},
+		{Settings{Ads: true, Sponsors: true, Copy: true}, Report{Cuts: []Cut{{0, 20, "sponsor", ""}}},
+			"1 sponsor read cut (20 s) · Ads allowed: self-promotion left in"},
+		{Settings{}, Report{}, "Ads allowed: ads, sponsor reads and self-promotion left in"},
+		{Settings{SelfPromo: true, Copy: true}, Report{Video: "v"}, "From YouTube · Ads allowed: sponsor reads and self-promotion left in"},
+	} {
+		c.rep.Left = c.set.Left()
+		if c.rep.Video != "" {
+			c.rep.Left = []string{"sponsor reads", "self-promotion"} // a video's: no ads in it (planVideo)
+		}
+		if got := c.rep.Summary(); got != c.want || !c.rep.Shown() {
+			t.Errorf("%+v: %q (shown %v)", c.set, got, c.rep.Shown())
+		}
+	}
+	dir := t.TempDir()
+	part := filepath.Join(dir, "ep.part")
+	_, b := fixture(t, "content.mp3")
+	os.WriteFile(part, b, 0o644)
+	c := &Cleaner{Dir: dir, Settings: func() Settings { return Settings{} }}
+	if ed, err := c.Clean(context.Background(), part, Episode{Key: "k", EID: "e"}, func(string) {}); ed != nil || err != nil {
+		t.Fatal(ed, err)
+	}
+	if r := Load(dir, "k", "e"); r == nil || r.Unchecked || r.Summary() != "Ads allowed: ads, sponsor reads and self-promotion left in" {
+		t.Errorf("nothing to remove: %+v", r)
 	}
 }
 

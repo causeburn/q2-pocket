@@ -36,6 +36,7 @@ type pcFake struct {
 	calls   []string
 	bodies  []map[string]any
 	upnext  []string
+	starred []string
 	removed []string
 }
 
@@ -98,6 +99,14 @@ func newPC(t *testing.T) (*pcFake, *httptest.Server) {
 			reply(map[string]any{"episodes": f.inprog})
 		case "/user/new_releases":
 			reply(map[string]any{"episodes": []map[string]any{ep(epA3, "Episode 3")}})
+		case "/user/starred":
+			eps := []map[string]any{}
+			for _, id := range f.starred {
+				e := ep(id, "Episode "+id[len(id)-1:])
+				e["starred"] = true
+				eps = append(eps, e)
+			}
+			reply(map[string]any{"episodes": eps})
 		case "/cache/podcast/full/" + podA:
 			eps := []map[string]any{}
 			for i, id := range []string{epA3, epA2, epA1} {
@@ -350,19 +359,190 @@ func TestSync(t *testing.T) {
 	}
 }
 
-// Ads & Sponsors: every removal always on (the user's, 2026-11-16), shown, not a switch; an older
-// page's switch press changes nothing.
-func TestAdfreePage(t *testing.T) {
+// phoneCall is the phone page's API, signed in: a call's status and its JSON.
+func phoneCall(t *testing.T, a *app) func(method, path, body string) (int, map[string]any) {
+	web := httptest.NewServer(newWeb(a))
+	t.Cleanup(web.Close)
+	return func(method, path, body string) (int, map[string]any) {
+		t.Helper()
+		req, _ := http.NewRequest(method, web.URL+"/api/"+path, strings.NewReader(body))
+		req.Header.Set("Cookie", "q2pocket="+a.settings().Key)
+		req.Header.Set("X-Q2", "1")
+		resp, err := web.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+}
+
+// Ads & Sponsors (the user's, 2026-11-29): every removal on and locked at each start; Allow Ads This
+// Time on the phone page unlocks them, to untick any, and the cleaner takes what is left on; turned
+// off and on, Pocket has every one on again. The Q2's page shows them, never as switches.
+func TestAllowAdsThisTime(t *testing.T) {
 	a, _ := startApp(t)
 	r := spot(t, a, "adfree")
-	for _, title := range []string{"Remove Ads: Always On", "Remove Sponsor Reads: Always On", "Remove Self-Promotion: Always On",
-		"Compare with a Second Copy: Always On"} {
+	for _, title := range []string{"Remove Ads: On", "Remove Sponsor Reads: On", "Remove Self-Promotion: On",
+		"Compare with a Second Copy: On"} {
 		if row := findRow(t, r, title); row[1] == "set" {
 			t.Fatalf("%v", row)
 		}
 	}
-	if r := spot(t, a, "set", "ads"); r.message != "Ad removal is always on" || !a.settings().Ads || !a.cleanSettings().Ads {
-		t.Errorf("%+v", r)
+	if strings.Contains(fmt.Sprint(r.rows), "Ads Allowed This Time") {
+		t.Errorf("allowed before anything was pressed: %v", r.rows)
+	}
+	if r := spot(t, a, "set", "ads"); !strings.HasPrefix(r.message, "Ad removal stays on") || !a.removals().all() {
+		t.Errorf("an older page's switch: %+v", r)
+	}
+	call := phoneCall(t, a)
+	// locked: a switch is refused, and nothing changes
+	if code, out := call("POST", "pc/settings", `{"ads":false}`); code != http.StatusForbidden || out["error"] == nil {
+		t.Errorf("a switch while locked: %d %v", code, out)
+	}
+	if _, s := call("GET", "pc/settings", ""); s["ads"] != true || s["adsAllowed"] != false || !a.cleanSettings().Ads {
+		t.Errorf("locked: %v", s)
+	}
+	// Allow Ads This Time: still every one on, now each may be turned off
+	if code, _ := call("POST", "pc/settings", `{"allowAds":true}`); code != 200 {
+		t.Fatal(code)
+	}
+	if _, s := call("GET", "pc/settings", ""); s["adsAllowed"] != true || s["ads"] != true || s["sponsors"] != true {
+		t.Errorf("allowed: %v", s)
+	}
+	if code, _ := call("POST", "pc/settings", `{"sponsors":false,"copy":false}`); code != 200 {
+		t.Fatal(code)
+	}
+	c := a.cleanSettings()
+	if !c.Ads || c.Sponsors || !c.SelfPromo || c.Copy {
+		t.Errorf("the cleaner's: %+v", c)
+	}
+	r = spot(t, a, "adfree")
+	findRow(t, r, "Ads Allowed This Time")
+	findRow(t, r, "Remove Sponsor Reads: Off This Time")
+	findRow(t, r, "Compare with a Second Copy: Off This Time")
+	findRow(t, r, "Remove Ads: On")
+	if row := findRow(t, spot(t, a, "menu"), "Ads & Sponsors"); row[3] != "Ads Allowed This Time" {
+		t.Errorf("menu row %v", row)
+	}
+	// never saved
+	if b, _ := os.ReadFile(filepath.Join(a.opts.dir, "config.json")); strings.Contains(string(b), "remove_") ||
+		strings.Contains(string(b), "compare_copies") {
+		t.Errorf("saved: %s", b)
+	}
+	// every one back on, locked again, without a restart
+	if code, _ := call("POST", "pc/settings", `{"allowAds":false}`); code != 200 || !a.removals().all() || a.removals().Allowed {
+		t.Errorf("back on: %d %+v", code, a.removals())
+	}
+	// turned off and on: every one on, locked
+	call("POST", "pc/settings", `{"allowAds":true}`)
+	call("POST", "pc/settings", `{"ads":false,"sponsors":false,"selfPromo":false,"copy":false}`)
+	if c := a.cleanSettings(); c.Ads || c.Sponsors || c.SelfPromo || c.Copy {
+		t.Fatalf("all off: %+v", c)
+	}
+	o := a.opts
+	a.shutdown()
+	for start := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(o.browse); os.IsNotExist(err) { // run has ended
+			break
+		}
+		if time.Since(start) > 15*time.Second {
+			t.Fatal("Pocket didn't stop")
+		}
+	}
+	b, err := start(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { b.run(); close(done) }()
+	defer func() { b.shutdown(); <-done }()
+	if rm := b.removals(); !rm.all() || rm.Allowed {
+		t.Errorf("after a restart: %+v", rm)
+	}
+	if c := b.cleanSettings(); !c.Ads || !c.Sponsors || !c.SelfPromo || !c.Copy {
+		t.Errorf("the cleaner's after a restart: %+v", c)
+	}
+}
+
+// Starred's Download All and Download Next (the user's, 2026-11-29), on the Q2's page and the phone's:
+// Download Next asks for the next few starred episodes not on the Q2, in the list's order, and Download
+// All for the rest; a sync through the list ends each; Up Next's aren't touched, and leaving Up Next
+// doesn't cancel them. Stop After This One stops them too.
+func TestStarredDownloads(t *testing.T) {
+	a, _, f := startSigned(t)
+	ctx := context.Background()
+	waiting := func(id string) bool {
+		e, _ := a.lib.PCEpisode(podA, id)
+		return e.OnCard || e.Job != nil
+	}
+	f.mu.Lock()
+	f.starred = []string{epA3, epA2, epA1}
+	f.upnext = nil // nothing of Up Next's own
+	f.mu.Unlock()
+	a.change(func(s *settings) { s.UpNext = 0 })
+	a.sy.once(ctx)
+	for _, id := range []string{epA3, epA2, epA1} {
+		if waiting(id) {
+			t.Fatalf("%s fetched by itself", id)
+		}
+	}
+	// the Q2's Starred page: the two rows first, each with its list
+	st := spot(t, a, "starred")
+	if len(st.rows) != 5 || st.rows[0][1] != "dlall" || st.rows[0][2] != "Download All" || st.rows[0][4] != "starred" ||
+		st.rows[0][3] != "3 episodes not on the Q2 yet" || st.rows[1][1] != "dlnext" || st.rows[1][4] != "starred" ||
+		st.rows[1][2] != "Download Next 5" || st.rows[1][5] != "nextn" {
+		t.Fatalf("Starred page: %v", st.rows)
+	}
+	// the phone's Download Next 1: the first starred one only
+	call := phoneCall(t, a)
+	if _, l := call("GET", "pc/list?name=starred", ""); l["downloadingAll"] != false || l["nextLeft"] != 0.0 || l["nextCount"] != 5.0 {
+		t.Errorf("starred list: %v", l)
+	}
+	if code, out := call("POST", "pc/downloadnext", `{"count":1,"name":"starred"}`); code != 200 ||
+		out["message"] != "Downloading the next 1 starred episode" || a.sy.starNextPending() != 1 || a.sy.nextPending() != 0 {
+		t.Fatalf("downloadnext: %d %v", code, out)
+	}
+	if _, l := call("GET", "pc/list?name=starred", ""); l["nextLeft"] != 1.0 {
+		t.Errorf("starred list while next: %v", l)
+	}
+	a.sy.once(ctx)
+	if !waiting(epA3) || waiting(epA2) || waiting(epA1) || a.sy.starNextPending() != 0 {
+		t.Fatalf("Download Next 1: %v %v %v (%d left)", waiting(epA3), waiting(epA2), waiting(epA1), a.sy.starNextPending())
+	}
+	// Download All on the Q2: a second press, then a sync asks for the rest and ends it
+	if r := spot(t, a, "dlall", "starred"); r.message != "Press again to download all of Starred" || a.sy.starAllPending() {
+		t.Errorf("dlall once: %+v", r)
+	}
+	if r := spot(t, a, "dlall", "starred"); r.message != "Downloading all of Starred" || !a.sy.starAllPending() || a.sy.allPending() {
+		t.Errorf("dlall twice: %+v", r)
+	}
+	if st := spot(t, a, "starred"); st.rows[0][2] != "Downloading All of Starred" {
+		t.Errorf("Starred page while all: %v", st.rows[0])
+	}
+	a.sy.once(ctx)
+	if !waiting(epA2) || !waiting(epA1) || a.sy.starAllPending() {
+		t.Errorf("Download All: %v %v (pending %v)", waiting(epA2), waiting(epA1), a.sy.starAllPending())
+	}
+	a.sy.once(ctx) // none of them in Up Next: still there
+	for _, id := range []string{epA3, epA2, epA1} {
+		if !waiting(id) {
+			t.Errorf("%s cancelled, not being in Up Next", id)
+		}
+	}
+	// the phone's Download All turns on and off; Stop After This One ends it and Download Next
+	if _, out := call("POST", "pc/downloadall", `{"name":"starred"}`); out["message"] != "Downloading all of Starred" || !a.sy.starAllPending() {
+		t.Errorf("phone downloadall: %v", out)
+	}
+	if _, out := call("POST", "pc/downloadall", `{"name":"starred"}`); out["message"] != "Stopped downloading all of Starred" || a.sy.starAllPending() {
+		t.Errorf("phone downloadall stop: %v", out)
+	}
+	a.sy.starAll(true)
+	a.sy.setStarNext(3)
+	if r := spot(t, a, "stopafter"); !strings.HasPrefix(r.message, "Stopping after this one") || a.sy.starAllPending() || a.sy.starNextPending() != 0 {
+		t.Errorf("stopafter: %+v", r)
 	}
 }
 
@@ -389,11 +569,11 @@ func TestPhoneAccount(t *testing.T) {
 	if code, out := call("GET", "pc/account", ""); code != 200 || out["signedIn"] != true || out["email"] != "a@b.c" {
 		t.Fatalf("%d %v", code, out)
 	}
-	if code, _ := call("POST", "pc/settings", `{"ads":false,"upNext":3,"youTubeKey":" K1 "}`); code != 200 {
+	if code, _ := call("POST", "pc/settings", `{"upNext":3,"youTubeKey":" K1 "}`); code != 200 {
 		t.Fatal(code)
 	}
-	_, s := call("GET", "pc/settings", "") // ad removal: always on, whatever is sent
-	if s["ads"] != true || s["upNext"] != 3.0 || s["youtube"] != true || s["youTubeKey"] != nil || !a.settings().Ads {
+	_, s := call("GET", "pc/settings", "") // ad removal: on, as at every start (TestAllowAdsThisTime)
+	if s["ads"] != true || s["upNext"] != 3.0 || s["youtube"] != true || s["youTubeKey"] != nil || !a.cleanSettings().Ads {
 		t.Errorf("settings %v", s)
 	}
 	// Download Next from the phone: its count kept as the Q2's (the sync it asks for runs at once), then stopped with 0

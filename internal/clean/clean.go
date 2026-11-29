@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,6 +47,26 @@ type Settings struct {
 
 	YouTubeKey               string // YouTube Data API key, to find an episode's video
 	SpotifyID, SpotifySecret string // a Spotify app's, to find an episode on Spotify
+}
+
+// Left is what the settings leave in, as a report keeps it (Report.Left): "ads", "sponsor reads",
+// "self-promotion" (with sponsor reads too), "second copy" (not compared); none with every removal
+// on. Only Allow Ads This Time turns one off (the user's, 2026-11-29).
+func (s Settings) Left() []string {
+	var out []string
+	if !s.Ads {
+		out = append(out, "ads")
+	}
+	if !s.Sponsors {
+		out = append(out, "sponsor reads")
+	}
+	if !s.Sponsors || !s.SelfPromo {
+		out = append(out, "self-promotion")
+	}
+	if s.Ads && !s.Copy {
+		out = append(out, "second copy")
+	}
+	return out
 }
 
 // Episode is what Clean knows of the episode it cleans.
@@ -106,6 +127,10 @@ type Report struct {
 	// are seconds of the video. Shift is how many seconds longer the feed's copy runs (FromFeed).
 	Video string  `json:"video,omitempty"`
 	Shift float64 `json:"shift,omitempty"`
+	// Left: the removals turned off as it was checked (Settings.Left), the user having allowed ads
+	// this time. Their choice, so not Ads Not Removed (as a YouTube copy nothing could check isn't,
+	// 2026-11-17): its row says what was let through, and a Remove Ads Again checks it in full.
+	Left []string `json:"left_in,omitempty"`
 }
 
 // Edit is the frames to leave out of the download, and the stream they are of; and the chapters its
@@ -187,9 +212,10 @@ func (c *Cleaner) Clean(ctx context.Context, part string, e Episode, note func(s
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	set := c.Settings()
-	rep := &Report{Checked: time.Now()}
+	rep := &Report{Checked: time.Now(), Left: set.Left()}
 	c.keepNotes(ctx, e)
-	if !set.Ads && !set.Sponsors {
+	if !set.Ads && !set.Sponsors { // allowed this time: nothing to check it for
+		c.save(e, rep)
 		c.uncutTranscript(ctx, e)
 		return nil, nil
 	}
@@ -761,16 +787,63 @@ func (r *Report) Slots() int {
 func (k Cut) stitched() bool { return k.Kind == "ad" || k.Kind == "slot" }
 
 // Summary is the report in a few words, for an episode's row: "4 ads and 1 sponsor read cut (3
-// min)", "No ads found", or why it wasn't checked.
+// min)", "No ads found", or why it wasn't checked; and what was let through, ads allowed (Allowed).
 func (r *Report) Summary() string {
 	if r == nil {
 		return ""
 	}
+	s, a := r.cutSummary(), r.Allowed()
+	switch {
+	case a == "":
+		return s
+	case s == "":
+		return a
+	}
+	return s + " · " + a
+}
+
+// Allowed is what was let through, ads allowed this time (Left): "Ads allowed: sponsor reads and
+// self-promotion left in", "Ads allowed: no second copy compared"; "" with every removal on.
+func (r *Report) Allowed() string {
+	if r == nil || len(r.Left) == 0 {
+		return ""
+	}
+	var in []string
+	copied := true
+	for _, l := range r.Left {
+		if l == "second copy" {
+			copied = false
+		} else {
+			in = append(in, l)
+		}
+	}
+	var parts []string
+	if len(in) > 0 {
+		parts = append(parts, andList(in)+" left in")
+	}
+	if !copied {
+		parts = append(parts, "no second copy compared")
+	}
+	return "Ads allowed: " + strings.Join(parts, ", ")
+}
+
+// andList is "a", "a and b", "a, b and c".
+func andList(s []string) string {
+	if len(s) < 2 {
+		return strings.Join(s, "")
+	}
+	return strings.Join(s[:len(s)-1], ", ") + " and " + s[len(s)-1]
+}
+
+func (r *Report) cutSummary() string {
 	ads, sp, sec := r.Removed()
 	if r.Note != "" && ads+sp == 0 {
 		return r.Note
 	}
 	if r.Video != "" { // YouTube's copy: no adverts in it to find
+		if sp == 0 && slices.Contains(r.Left, "sponsor reads") { // not looked for: Allowed says so
+			return "From YouTube"
+		}
 		if sp == 0 {
 			return "From YouTube: no sponsor reads found"
 		}
@@ -790,6 +863,9 @@ func (r *Report) summary(ads, sp int, sec float64) string {
 	if len(parts) == 0 {
 		if n := r.Slots(); n > 0 { // no advert in them: not counted as one
 			return "No ads found (" + plural(n, "empty ad slot") + " cut)"
+		}
+		if slices.Contains(r.Left, "ads") { // not looked for: Allowed says so
+			return ""
 		}
 		return "No ads found"
 	}

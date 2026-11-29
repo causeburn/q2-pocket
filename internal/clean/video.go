@@ -36,6 +36,9 @@ type VideoCopy struct {
 	// its report's note; it comes anyway, unless Settings.YouTubeFallback, and isn't marked Ads Not
 	// Removed (the user's, 2026-11-17: "just leave it without tag")
 	Unchecked string
+	// Left: the sponsor removals turned off as it was planned (Settings.Left, Report.Left); a video
+	// has no adverts put in, so neither ads nor a second copy come into it
+	Left []string
 }
 
 const (
@@ -276,6 +279,15 @@ func (c *Cleaner) planVideo(ctx context.Context, e Episode, vc *VideoCopy) bool 
 		vc.Used = append(vc.Used, "sponsor segments left: they came to too much of the episode")
 		cuts = nil
 	}
+	for _, l := range set.Left() {
+		if l != "ads" && l != "second copy" {
+			vc.Left = append(vc.Left, l)
+		}
+	}
+	if !set.Sponsors { // sponsor reads allowed this time: left in, nothing wanting a check
+		vc.Cuts = nil
+		return true
+	}
 	vc.Cuts = cuts
 	return checked
 }
@@ -288,7 +300,7 @@ func (c *Cleaner) VideoDone(ctx context.Context, e Episode, vc *VideoCopy, lengt
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	rep := &Report{Checked: time.Now(), Length: length, Video: vc.Video.ID, Shift: vc.Shift,
-		Sources: append([]string(nil), vc.Used...), Note: vc.Unchecked}
+		Sources: append([]string(nil), vc.Used...), Note: vc.Unchecked, Left: vc.Left}
 	for _, k := range vc.Cuts {
 		if k.From < length {
 			k.To = math.Min(k.To, length)
@@ -366,7 +378,7 @@ func (r *Report) Shown() bool {
 		return false
 	}
 	ads, sp, _ := r.Removed()
-	return ads+sp > 0 || r.Video != ""
+	return ads+sp > 0 || r.Video != "" || len(r.Left) > 0
 }
 
 // minLength is the shortest a sponsor segment may be cut: a pointer to the sponsors is short.

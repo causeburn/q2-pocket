@@ -359,10 +359,10 @@ func (a *app) device(req q2spot.Request) q2spot.Reply {
 		return a.pcGet(key)
 	case "upplay":
 		return a.upPlay(key)
-	case "dlall":
-		return a.dlAll()
+	case "dlall": // Up Next's, or the argument's list ("starred")
+		return a.dlAll(key)
 	case "dlnext":
-		return a.dlNext()
+		return a.dlNext(key)
 	case "nextn":
 		return a.nextMore()
 	case "caps":
@@ -485,6 +485,8 @@ func (a *app) device(req q2spot.Request) q2spot.Reply {
 	case "stopafter": // the one under way finishes; nothing else by itself until resumed
 		n := a.lib.DL.CancelWaiting()
 		a.sy.downloadAll(false)
+		a.sy.starAll(false)
+		a.sy.setStarNext(0)
 		a.sy.hold(true)
 		return ok("Stopping after this one: " + plural(n, "download") + " cancelled")
 	case "resume":
@@ -545,8 +547,8 @@ func (a *app) menu() q2spot.Reply {
 	rows = append(rows, q2spot.Row{Kind: "search", Title: "Search Podcasts", Subtitle: "By name, or type a feed's address"})
 	s := a.settings()
 	_, ads, sp, sec, _ := a.cutSoFar()
-	adSub := "Off"
-	if s.Ads || s.Sponsors {
+	adSub := "Ads Allowed This Time"
+	if a.removals().all() {
 		adSub = "On"
 		if ads+sp > 0 {
 			adSub = join("On", plural(ads+sp, "cut"), length(int(sec)))

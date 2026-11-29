@@ -18,7 +18,7 @@ func TestUpNextDefault(t *testing.T) {
 	old := filepath.Join(t.TempDir(), "config.json")
 	os.WriteFile(old, []byte(`{"web_key":"ABCDEFGHJKMN","pin":"123456","download_up_next":-1,"remove_ads":true}`), 0o644)
 	s := loadSettings(filepath.Dir(old))
-	if s.UpNext != upNextFirst || s.Version != settingsVersion || !s.Ads {
+	if s.UpNext != upNextFirst || s.Version != settingsVersion {
 		t.Fatalf("old config: %+v", s)
 	}
 	var saved settings
@@ -34,28 +34,34 @@ func TestUpNextDefault(t *testing.T) {
 	}
 }
 
-// Every ad removal is on (the user's, 2026-11-15), self-promotion's too, and always: a config that
-// has any off turns it on again as it loads (2026-11-16: they had come unticked). The sync is one-way
-// unless chosen.
-func TestAdRemovalOnByDefault(t *testing.T) {
-	if s := loadSettings(t.TempDir()); !s.Ads || !s.Sponsors || !s.SelfPromo || !s.Copy || s.TwoWay {
+// The ad removals aren't in the config (the user's, 2026-11-29: every one on at each start, Allow Ads
+// This Time only until Pocket stops; TestAllowAdsThisTime): an older config's, even off, are passed
+// over and dropped as it is saved again, and each start has every one on. The sync is one-way unless
+// chosen.
+func TestRemovalsNotSaved(t *testing.T) {
+	if s := loadSettings(t.TempDir()); s.TwoWay {
 		t.Fatalf("new config: %+v", s)
 	}
+	if r := allRemovals(); !r.all() || r.Allowed {
+		t.Fatalf("a start's removals: %+v", r)
+	}
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"web_key":"ABCDEFGHJKMN","pin":"123456","settings_version":2,`+
+	path := filepath.Join(dir, "config.json")
+	os.WriteFile(path, []byte(`{"web_key":"ABCDEFGHJKMN","pin":"123456","settings_version":2,`+
 		`"remove_ads":false,"remove_sponsor_reads":false,"remove_self_promotion":false,"compare_copies":false,"download_up_next":-1}`), 0o644)
 	s := loadSettings(dir)
-	if !s.Ads || !s.Sponsors || !s.SelfPromo || !s.Copy || s.UpNext != -1 || s.Version != settingsVersion {
+	if s.UpNext != -1 || s.Version != settingsVersion {
 		t.Fatalf("version 2 config: %+v", s)
 	}
-	s.SelfPromo, s.Copy = false, false
-	saveSettings(dir, s)
-	if s := loadSettings(dir); !s.SelfPromo || !s.Copy {
-		t.Fatal("off again")
+	var saved map[string]any
+	b, _ := os.ReadFile(path)
+	if json.Unmarshal(b, &saved) != nil || saved["download_up_next"] != -1.0 {
+		t.Fatalf("not saved: %s", b)
 	}
-	var saved settings
-	if b, _ := os.ReadFile(filepath.Join(dir, "config.json")); json.Unmarshal(b, &saved) != nil || !saved.SelfPromo || !saved.Copy {
-		t.Errorf("not saved on: %s", b)
+	for _, k := range []string{"remove_ads", "remove_sponsor_reads", "remove_self_promotion", "compare_copies"} {
+		if _, ok := saved[k]; ok {
+			t.Errorf("%s still saved: %s", k, b)
+		}
 	}
 }
 

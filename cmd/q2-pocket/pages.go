@@ -128,50 +128,66 @@ func (a *app) upNextPage(off int) q2spot.Reply {
 		}
 	}
 	if off == 0 && a.settings().UpNext >= 0 { // all of it kept downloaded anyway: no buttons
-		rows = append([]q2spot.Row{a.allRow(eps), a.nextRow()}, rows...)
+		rows = append([]q2spot.Row{a.allRow(eps, ""), a.nextRow("")}, rows...)
 	}
 	return live(rows, next, a.anyMoving(eps) || a.sy.allPending())
 }
 
-// allRow is the Up Next page's Download All: the episodes not on the Q2 yet, all of them asked for
-// once a second press confirms (dlAll); while that runs, a press stops it.
-func (a *app) allRow(eps []pocketcasts.Episode) q2spot.Row {
-	if a.sy.allPending() {
-		return act("dlall", "", "Downloading All of Up Next", "Press to stop asking for the rest")
+// The Download All and Download Next rows are Up Next's (list "") and Starred's ("starred", the
+// user's, 2026-11-29); a row's argument is its list.
+
+// allRow is Download All: the list's episodes not on the Q2 yet, all of them asked for once a second
+// press confirms (dlAll); while that runs, a press stops it.
+func (a *app) allRow(eps []pocketcasts.Episode, list string) q2spot.Row {
+	pending, of := a.sy.allPending(), "Up Next"
+	if list == "starred" {
+		pending, of = a.sy.starAllPending(), "Starred"
+	}
+	if pending {
+		return act("dlall", list, "Downloading All of "+of, "Press to stop asking for the rest")
 	}
 	left := a.leftOf(eps)
 	sub := "Every episode is on the Q2"
 	if left > 0 {
 		sub = plural(left, "episode") + " not on the Q2 yet"
 	}
-	return act("dlall", "", "Download All", sub)
+	return act("dlall", list, "Download All", sub)
 }
 
-// nextRow is the Up Next page's Download Next (the user's, 2026-11-15): the next few episodes of Up
-// Next not on the Q2 yet, after those it keeps downloaded, asked for by a press; Play/Pause held
-// on it changes how many (nextChoices). While they're being asked for, a press stops it.
-func (a *app) nextRow() q2spot.Row {
+// nextRow is Download Next (the user's, 2026-11-15): the next few episodes of the list not on the
+// Q2 yet (Up Next's after those it keeps downloaded), asked for by a press; Play/Pause held on it
+// changes how many (nextChoices, one count for both lists). While they're being asked for, a press
+// stops it.
+func (a *app) nextRow(list string) q2spot.Row {
 	n := a.settings().nextCount()
-	if left := a.sy.nextPending(); left > 0 {
-		return q2spot.Row{Kind: "action", URI: "dlnext", Title: "Downloading the Next " + strconv.Itoa(left),
+	left := a.sy.nextPending()
+	if list == "starred" {
+		left = a.sy.starNextPending()
+	}
+	if left > 0 {
+		return q2spot.Row{Kind: "action", URI: "dlnext", Context: list, Title: "Downloading the Next " + strconv.Itoa(left),
 			Subtitle: "Press to stop", Position: "nextn"}
 	}
-	return q2spot.Row{Kind: "action", URI: "dlnext", Title: "Download Next " + strconv.Itoa(n),
+	return q2spot.Row{Kind: "action", URI: "dlnext", Context: list, Title: "Download Next " + strconv.Itoa(n),
 		Subtitle: "The next " + plural(n, "episode") + " not on the Q2 · Hold Play/Pause for more or fewer", Position: "nextn"}
 }
 
-// dlNext is Download Next's press: the next few asked for, or stopped while they are.
-func (a *app) dlNext() q2spot.Reply {
+// dlNext is Download Next's press: the next few of the list asked for, or stopped while they are.
+func (a *app) dlNext(list string) q2spot.Reply {
 	if !a.pc.SignedIn() {
 		return q2spot.Fail(q2spot.Login, "Sign in to Pocket Casts on the phone page first")
 	}
-	if a.sy.nextPending() > 0 {
-		a.sy.setNext(0)
+	pending, set, ask, what := a.sy.nextPending, a.sy.setNext, a.sy.downloadNext, "episode"
+	if list == "starred" {
+		pending, set, ask, what = a.sy.starNextPending, a.sy.setStarNext, a.sy.starNext, "starred episode"
+	}
+	if pending() > 0 {
+		set(0)
 		return q2spot.Reply{Message: "Stopped downloading the next episodes"}
 	}
 	n := a.settings().nextCount()
-	a.sy.downloadNext(n)
-	return q2spot.Reply{Message: "Downloading the next " + plural(n, "episode")}
+	ask(n)
+	return q2spot.Reply{Message: "Downloading the next " + plural(n, what)}
 }
 
 // nextMore is Download Next's Play/Pause hold, and its setting's press: the next count of nextChoices.
@@ -192,20 +208,24 @@ func (a *app) nextMore() q2spot.Reply {
 	return q2spot.Reply{Message: "Download Next: " + plural(n, "episode")}
 }
 
-// dlAll is Download All's press: on after a second press, off while it runs.
-func (a *app) dlAll() q2spot.Reply {
+// dlAll is Download All's press, the list's: on after a second press, off while it runs.
+func (a *app) dlAll(list string) q2spot.Reply {
 	if !a.pc.SignedIn() {
 		return q2spot.Fail(q2spot.Login, "Sign in to Pocket Casts on the phone page first")
 	}
-	if a.sy.allPending() {
-		a.sy.downloadAll(false)
-		return q2spot.Reply{Message: "Stopped downloading all of Up Next"}
+	pending, turn, of := a.sy.allPending, a.sy.downloadAll, "Up Next"
+	if list == "starred" {
+		pending, turn, of = a.sy.starAllPending, a.sy.starAll, "Starred"
 	}
-	if !a.confirm("dlall") {
-		return q2spot.Reply{Message: "Press again to download all of Up Next"}
+	if pending() {
+		turn(false)
+		return q2spot.Reply{Message: "Stopped downloading all of " + of}
 	}
-	a.sy.downloadAll(true)
-	return q2spot.Reply{Message: "Downloading all of Up Next"}
+	if !a.confirm("dlall:" + list) {
+		return q2spot.Reply{Message: "Press again to download all of " + of}
+	}
+	turn(true)
+	return q2spot.Reply{Message: "Downloading all of " + of}
 }
 
 // upPlay plays Up Next from its episode at i on, in order, as Q2 Pod plays an app's playlist
@@ -279,7 +299,14 @@ func (a *app) listPage(name string, off int) q2spot.Reply {
 		hint := info(plural(len(eps), "new episode"), "Hold Play/Pause on one to put it first in Up Next")
 		rows = append([]q2spot.Row{hint}, rows...)
 	}
-	return live(rows, next, loading || a.anyMoving(eps))
+	starring := false
+	if name == "starred" { // Download All and Download Next, as Up Next's (the user's, 2026-11-29)
+		if off == 0 {
+			rows = append([]q2spot.Row{a.allRow(eps, name), a.nextRow(name)}, rows...)
+		}
+		starring = a.sy.starAllPending() || a.sy.starNextPending() > 0
+	}
+	return live(rows, next, loading || starring || a.anyMoving(eps))
 }
 
 // find is an episode of the account's lists or the library, by its row argument.
@@ -577,15 +604,26 @@ func (a *app) adfreePage() q2spot.Reply {
 	case s.UpNext > 0:
 		upn = fmt.Sprintf("The First %d", s.UpNext)
 	}
-	rows := []q2spot.Row{
-		info("Remove Ads: Always On", "The ads a podcast's host puts in as it serves it"),
-		info("Remove Sponsor Reads: Always On", "From SponsorBlock, transcripts, chapters and show notes"),
-		info("Remove Self-Promotion: Always On", "A show's plugs for itself, where SponsorBlock has them"),
-		info("Compare with a Second Copy: Always On", "Downloads one when the host would send other ads"),
+	rm := a.removals()
+	// shown, not switches: only the phone page's Allow Ads This Time turns one off, until Pocket stops
+	removal := func(on bool, name, sub string) q2spot.Row {
+		if on {
+			return info(name+": On", sub)
+		}
+		return info(name+": Off This Time", "Allowed on the phone page: back on once Pocket is turned off and on")
+	}
+	var rows []q2spot.Row
+	if !rm.all() {
+		rows = append(rows, info("Ads Allowed This Time", "Every removal is back on once Pocket is turned off and on"))
+	}
+	rows = append(rows,
+		removal(rm.Ads, "Remove Ads", "The ads a podcast's host puts in as it serves it"),
+		removal(rm.Sponsors, "Remove Sponsor Reads", "From SponsorBlock, transcripts, chapters and show notes"),
+		removal(rm.SelfPromo, "Remove Self-Promotion", "A show's plugs for itself, where SponsorBlock has them"),
+		removal(rm.Copy, "Compare with a Second Copy", "Downloads one when the host would send other ads"),
 		info("SponsorBlock", sb),
 		info("So Far", join(plural(ads, "ad")+" and "+plural(sp, "sponsor read")+" cut", length(int(sec)), "from "+plural(eps, "episode"))),
-		info("Ads Learned", fmt.Sprintf("%d, recognised wherever they play again", known)),
-	}
+		info("Ads Learned", fmt.Sprintf("%d, recognised wherever they play again", known)))
 	if not, _ := a.notRemovedEps(); len(not) > 0 {
 		rows = append(rows, list("notremoved", "", "Ads Not Removed: "+plural(len(not), "Episode"),
 			"On the Q2 with their ads: too little memory, or Pocket crashed checking them"))
@@ -704,8 +742,8 @@ func (a *app) setOption(name string) q2spot.Reply {
 	msg := ""
 	err := a.change(func(s *settings) {
 		switch name {
-		case "ads", "sponsors", "selfpromo", "copy": // always on (an older page's row)
-			msg = "Ad removal is always on"
+		case "ads", "sponsors", "selfpromo", "copy": // an older page's row: only Allow Ads This Time turns one off
+			msg = "Ad removal stays on: Allow Ads This Time on the phone page"
 		case "nextn":
 			cur, next := s.nextCount(), nextChoices[0]
 			for i, c := range nextChoices {

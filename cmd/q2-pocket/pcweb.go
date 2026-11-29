@@ -195,6 +195,7 @@ type pcBody struct {
 
 	Ads, Sponsors, SelfPromo, Copy, DeletePlayed, TwoWay *bool
 	YouTubeFallback                                      *bool
+	AllowAds                                             *bool // Allow Ads This Time (true), or every removal back on (false)
 	UpNext                                               *int
 	NextCount                                            *int // Download Next's count, chosen on the page
 	Count                                                int  // Download Next's (0: stop)
@@ -246,21 +247,47 @@ func (w *web) pc(rw http.ResponseWriter, r *http.Request, route string, post boo
 		a.sy.kick()
 		ok()
 	case route == "settings" && !post:
-		s := a.settings()
+		s, rm := a.settings(), a.removals()
 		eps, ads, sp, sec, known := a.cutSoFar()
-		reply(rw, http.StatusOK, map[string]any{"ads": true, "sponsors": true, "selfPromo": true,
-			"copy": true, "upNext": s.UpNext, "deletePlayed": s.DeletePlayed, "twoWay": s.TwoWay, "youtube": s.YouTubeKey != "",
-			"youtubeFallback": s.YouTubeFallback,
-			"spotify":         s.SpotifyID != "" && s.SpotifySecret != "", "idleMinutes": s.IdleMinutes,
+		reply(rw, http.StatusOK, map[string]any{"ads": rm.Ads, "sponsors": rm.Sponsors, "selfPromo": rm.SelfPromo,
+			"copy": rm.Copy, "adsAllowed": rm.Allowed, "upNext": s.UpNext, "deletePlayed": s.DeletePlayed, "twoWay": s.TwoWay,
+			"youtube": s.YouTubeKey != "", "youtubeFallback": s.YouTubeFallback,
+			"spotify": s.SpotifyID != "" && s.SpotifySecret != "", "idleMinutes": s.IdleMinutes,
 			"cut": map[string]any{"episodes": eps, "ads": ads, "sponsors": sp, "seconds": sec, "learned": known}})
 	case route == "settings" && post:
+		// the ad removals: locked on until Allow Ads This Time, and kept only until Pocket stops
+		turned := body.Ads != nil || body.Sponsors != nil || body.SelfPromo != nil || body.Copy != nil
+		if turned && !a.removals().Allowed && (body.AllowAds == nil || !*body.AllowAds) {
+			refuse(rw, http.StatusForbidden, "Press Allow Ads This Time first")
+			return
+		}
+		if body.AllowAds != nil || turned {
+			a.setRemovals(func(r *removals) {
+				if body.AllowAds != nil {
+					if *body.AllowAds {
+						r.Allowed = true
+					} else {
+						*r = allRemovals()
+					}
+				}
+				if !r.Allowed {
+					return
+				}
+				for _, kv := range []struct{ p, v *bool }{{&r.Ads, body.Ads}, {&r.Sponsors, body.Sponsors},
+					{&r.SelfPromo, body.SelfPromo}, {&r.Copy, body.Copy}} {
+					if kv.v != nil {
+						*kv.p = *kv.v
+					}
+				}
+			})
+		}
 		err := a.change(func(s *settings) {
 			set := func(p *bool, v *bool) {
 				if v != nil {
 					*p = *v
 				}
 			}
-			set(&s.DeletePlayed, body.DeletePlayed)                                     // ad removal is always on: its switches are no more
+			set(&s.DeletePlayed, body.DeletePlayed)
 			if body.NextCount != nil && slices.Contains(nextChoices, *body.NextCount) { // Download Next's count, chosen
 				s.NextCount = *body.NextCount
 			}
@@ -295,28 +322,42 @@ func (w *web) pc(rw http.ResponseWriter, r *http.Request, route string, post boo
 		out["loading"], out["downloadingAll"], out["nextLeft"] = at.IsZero(), a.sy.allPending(), a.sy.nextPending()
 		out["nextCount"], out["nextChoices"], out["downloads"] = a.settings().nextCount(), nextChoices, w.downloading()
 		reply(rw, http.StatusOK, out)
-	case route == "downloadnext" && post: // Up Next's Download Next, as the Q2's: count, or 0 to stop
+	case route == "downloadnext" && post: // Download Next, as the Q2's: count, or 0 to stop; Up Next's, or name "starred"
+		star := body.Name == "starred"
 		if body.Count <= 0 {
-			a.sy.setNext(0)
+			if star {
+				a.sy.setStarNext(0)
+			} else {
+				a.sy.setNext(0)
+			}
 			reply(rw, http.StatusOK, map[string]any{"message": "Stopped downloading the next episodes"})
 			return
 		}
 		body.Count = min(body.Count, 50)
-		a.change(func(s *settings) {
+		a.change(func(s *settings) { // one count, Up Next's and Starred's
 			for _, c := range nextChoices {
 				if c == body.Count {
 					s.NextCount = c
 				}
 			}
 		})
+		if star {
+			a.sy.starNext(body.Count)
+			reply(rw, http.StatusOK, map[string]any{"message": "Downloading the next " + plural(body.Count, "starred episode")})
+			return
+		}
 		a.sy.downloadNext(body.Count)
 		reply(rw, http.StatusOK, map[string]any{"message": "Downloading the next " + plural(body.Count, "episode")})
-	case route == "downloadall" && post: // Up Next's Download All, as the Q2's (no second press: the page asks)
-		on := !a.sy.allPending()
-		a.sy.downloadAll(on)
-		msg := "Stopped downloading all of Up Next"
+	case route == "downloadall" && post: // Download All, as the Q2's (no second press: the page asks); Up Next's, or name "starred"
+		pending, turn, of := a.sy.allPending, a.sy.downloadAll, "Up Next"
+		if body.Name == "starred" {
+			pending, turn, of = a.sy.starAllPending, a.sy.starAll, "Starred"
+		}
+		on := !pending()
+		turn(on)
+		msg := "Stopped downloading all of " + of
 		if on {
-			msg = "Downloading all of Up Next"
+			msg = "Downloading all of " + of
 		}
 		reply(rw, http.StatusOK, map[string]any{"message": msg, "downloadingAll": on})
 	case route == "list" && !post:
@@ -330,6 +371,10 @@ func (w *web) pc(rw http.ResponseWriter, r *http.Request, route string, post boo
 		out["loading"] = loading || eps == nil && err == nil
 		if err != nil {
 			out["error"] = say(err)
+		}
+		if name == "starred" { // its Download All and Download Next, as Up Next's
+			out["downloadingAll"], out["nextLeft"] = a.sy.starAllPending(), a.sy.starNextPending()
+			out["nextCount"], out["nextChoices"] = a.settings().nextCount(), nextChoices
 		}
 		reply(rw, http.StatusOK, out)
 	case route == "episode" && post:
