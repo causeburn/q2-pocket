@@ -443,6 +443,7 @@ async function report(key, eid, title) {
   const r = await api("pc/report?key=" + encodeURIComponent(key) + "&eid=" + encodeURIComponent(eid));
   const p = $("sheetPanel");
   p.replaceChildren(el("div", "title", title), el("div", "sub", r.note || ("Checked " + day(r.checked) + " · " + length(r.length) + " as downloaded")));
+  if (r.notRemoved && r.notRemoved !== r.note) p.append(el("div", "warn", r.notRemoved)); // ads allowed this time
   if (r.cuts && r.cuts.length) {
     const t = el("table", "cuts");
     for (const c of r.cuts) {
@@ -592,7 +593,7 @@ function renderList(d) {
 }
 
 // On the Q2: every episode downloaded, newest first; Ads Not Removed is those that went on without
-// their ads removed (too little memory to check them, or Pocket crashed checking them), each fetched
+// their ads removed (too little memory to check them, Pocket crashed checking them, or ads allowed this time), each fetched
 // again and checked by Remove Ads Again, one or all
 function renderOnCard(d) {
   cardPage = d.page || 0;

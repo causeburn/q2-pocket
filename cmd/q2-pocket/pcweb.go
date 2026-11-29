@@ -450,7 +450,13 @@ func (w *web) pc(rw http.ResponseWriter, r *http.Request, route string, post boo
 			refuse(rw, http.StatusNotFound, "Not checked")
 			return
 		}
-		reply(rw, http.StatusOK, rep)
+		var out map[string]any // the report, and why it is Ads Not Removed if it is
+		b, _ := json.Marshal(rep)
+		json.Unmarshal(b, &out)
+		if why, still := notRemoved(rep); still {
+			out["notRemoved"] = why
+		}
+		reply(rw, http.StatusOK, out)
 	default:
 		http.NotFound(rw, r)
 	}

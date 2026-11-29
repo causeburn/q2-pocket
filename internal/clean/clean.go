@@ -128,8 +128,8 @@ type Report struct {
 	Video string  `json:"video,omitempty"`
 	Shift float64 `json:"shift,omitempty"`
 	// Left: the removals turned off as it was checked (Settings.Left), the user having allowed ads
-	// this time. Their choice, so not Ads Not Removed (as a YouTube copy nothing could check isn't,
-	// 2026-11-17): its row says what was let through, and a Remove Ads Again checks it in full.
+	// this time. The app lists it as Ads Not Removed, why being what was let through (Allowed), for a
+	// Remove Ads Again with every removal on (the user's, 2026-11-29).
 	Left []string `json:"left_in,omitempty"`
 }
 
@@ -786,24 +786,9 @@ func (r *Report) Slots() int {
 // episode's timeline leaves these out, and sponsor reads are timed on it.
 func (k Cut) stitched() bool { return k.Kind == "ad" || k.Kind == "slot" }
 
-// Summary is the report in a few words, for an episode's row: "4 ads and 1 sponsor read cut (3
-// min)", "No ads found", or why it wasn't checked; and what was let through, ads allowed (Allowed).
-func (r *Report) Summary() string {
-	if r == nil {
-		return ""
-	}
-	s, a := r.cutSummary(), r.Allowed()
-	switch {
-	case a == "":
-		return s
-	case s == "":
-		return a
-	}
-	return s + " · " + a
-}
-
-// Allowed is what was let through, ads allowed this time (Left): "Ads allowed: sponsor reads and
-// self-promotion left in", "Ads allowed: no second copy compared"; "" with every removal on.
+// Allowed is what was let through, ads allowed this time (Left): "sponsor reads and self-promotion
+// left in", "no second copy compared"; "" with every removal on. The app lists such an episode as Ads
+// Not Removed (the user's, 2026-11-29), this its reason.
 func (r *Report) Allowed() string {
 	if r == nil || len(r.Left) == 0 {
 		return ""
@@ -824,7 +809,7 @@ func (r *Report) Allowed() string {
 	if !copied {
 		parts = append(parts, "no second copy compared")
 	}
-	return "Ads allowed: " + strings.Join(parts, ", ")
+	return strings.Join(parts, ", ")
 }
 
 // andList is "a", "a and b", "a, b and c".
@@ -835,13 +820,19 @@ func andList(s []string) string {
 	return strings.Join(s[:len(s)-1], ", ") + " and " + s[len(s)-1]
 }
 
-func (r *Report) cutSummary() string {
+// Summary is the report in a few words, for an episode's row: "4 ads and 1 sponsor read cut (3
+// min)", "No ads found", or why it wasn't checked. What ads allowed this time let through isn't in
+// it: that is the row's Ads Not Removed (Allowed).
+func (r *Report) Summary() string {
+	if r == nil {
+		return ""
+	}
 	ads, sp, sec := r.Removed()
 	if r.Note != "" && ads+sp == 0 {
 		return r.Note
 	}
 	if r.Video != "" { // YouTube's copy: no adverts in it to find
-		if sp == 0 && slices.Contains(r.Left, "sponsor reads") { // not looked for: Allowed says so
+		if sp == 0 && slices.Contains(r.Left, "sponsor reads") { // not looked for: Ads Not Removed says so
 			return "From YouTube"
 		}
 		if sp == 0 {
@@ -864,7 +855,7 @@ func (r *Report) summary(ads, sp int, sec float64) string {
 		if n := r.Slots(); n > 0 { // no advert in them: not counted as one
 			return "No ads found (" + plural(n, "empty ad slot") + " cut)"
 		}
-		if slices.Contains(r.Left, "ads") { // not looked for: Allowed says so
+		if slices.Contains(r.Left, "ads") { // not looked for: Ads Not Removed says so
 			return ""
 		}
 		return "No ads found"

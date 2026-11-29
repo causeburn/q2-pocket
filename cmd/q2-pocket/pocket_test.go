@@ -467,6 +467,48 @@ func TestAllowAdsThisTime(t *testing.T) {
 	}
 }
 
+// An episode downloaded with ads allowed this time (the user's, 2026-11-29) is Ads Not Removed: listed
+// on the phone page's On the Q2 filter and its Up Next filter, its What Was Cut sheet saying why, and
+// on the Q2's Ads & Sponsors, for a Remove Ads Again once every removal is on.
+func TestAllowedIsNotRemoved(t *testing.T) {
+	a, _, _ := startSigned(t)
+	call := phoneCall(t, a)
+	call("POST", "pc/settings", `{"allowAds":true}`)
+	if code, _ := call("POST", "pc/settings", `{"sponsors":false}`); code != 200 {
+		t.Fatal(code)
+	}
+	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) { // Up Next's two, kept downloaded
+		a.sy.once(context.Background())
+		e1, _ := a.lib.PCEpisode(podA, epA1)
+		e2, _ := a.lib.PCEpisode(podA, epA2)
+		if e1.OnCard && e2.OnCard {
+			break
+		}
+		if time.Since(start) > 15*time.Second {
+			t.Fatalf("Up Next not downloaded: %+v", a.lib.DL.Jobs())
+		}
+	}
+	why := "Ads not removed: allowed this time, sponsor reads and self-promotion left in"
+	card.Lock()
+	card.l.at = time.Time{} // the list read again, not the last 10 s's
+	card.Unlock()
+	_, oc := call("GET", "oncard?filter=notremoved", "")
+	if eps, _ := oc["episodes"].([]any); oc["notRemoved"] != 2.0 || len(eps) != 2 || eps[0].(map[string]any)["notRemoved"] != why {
+		t.Fatalf("On the Q2's Ads Not Removed: %v", oc)
+	}
+	if _, up := call("GET", "pc/upnext?filter=notremoved", ""); up["total"] != 2.0 {
+		t.Errorf("Up Next's Ads Not Removed: %v", up["total"])
+	}
+	e1, _ := a.lib.PCEpisode(podA, epA1)
+	if _, rep := call("GET", "pc/report?key="+e1.Key+"&eid="+e1.EID, ""); rep["notRemoved"] != why || rep["left_in"] == nil {
+		t.Errorf("What Was Cut: %v", rep)
+	}
+	findRow(t, spot(t, a, "adfree"), "Ads Not Removed: 2 Episodes")
+	if _, still := notRemoved(&clean.Report{Checked: time.Now()}); still {
+		t.Error("a whole check: Ads Not Removed")
+	}
+}
+
 // Starred's Download All and Download Next (the user's, 2026-11-29), on the Q2's page and the phone's:
 // Download Next asks for the next few starred episodes not on the Q2, in the list's order, and Download
 // All for the rest; a sync through the list ends each; Up Next's aren't touched, and leaving Up Next

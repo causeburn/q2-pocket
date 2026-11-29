@@ -378,7 +378,7 @@ func (r *Report) Shown() bool {
 		return false
 	}
 	ads, sp, _ := r.Removed()
-	return ads+sp > 0 || r.Video != "" || len(r.Left) > 0
+	return ads+sp > 0 || r.Video != ""
 }
 
 // minLength is the shortest a sponsor segment may be cut: a pointer to the sponsors is short.

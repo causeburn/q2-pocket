@@ -150,33 +150,36 @@ func TestNotMP3(t *testing.T) {
 // every is every removal on: the app's at each start.
 var every = Settings{Ads: true, Sponsors: true, SelfPromo: true, Copy: true}
 
-// Ads allowed this time (the user's, 2026-11-29): the report keeps what was let through and its row
-// says so, and it isn't Ads Not Removed (the user's choice, as a YouTube copy nothing could check).
-// With neither ads nor sponsor reads to remove, the episode isn't checked, but still has its report.
+// Ads allowed this time (the user's, 2026-11-29): the report keeps what was let through (Left,
+// Allowed), which makes it Ads Not Removed in the app; its summary is only what was cut, never "No
+// ads found" for ads not looked for. With neither ads nor sponsor reads to remove, the episode isn't
+// checked, but still has its report.
 func TestAllowedThisTime(t *testing.T) {
 	if l := every.Left(); len(l) != 0 {
 		t.Fatalf("every removal on: %v", l)
 	}
 	for _, c := range []struct {
-		set  Settings
-		rep  Report
-		want string
+		set            Settings
+		rep            Report
+		summary, alloc string
 	}{
 		{Settings{Ads: true, SelfPromo: true, Copy: true}, Report{Cuts: []Cut{{0, 4, "ad", ""}}},
-			"1 ad cut (4 s) · Ads allowed: sponsor reads and self-promotion left in"},
-		{Settings{Ads: true, Sponsors: true, SelfPromo: true}, Report{}, "No ads found · Ads allowed: no second copy compared"},
-		{Settings{Sponsors: true, SelfPromo: true, Copy: true}, Report{}, "Ads allowed: ads left in"},
+			"1 ad cut (4 s)", "sponsor reads and self-promotion left in"},
+		{Settings{Ads: true, Sponsors: true, SelfPromo: true}, Report{}, "No ads found", "no second copy compared"},
+		{Settings{Sponsors: true, SelfPromo: true, Copy: true}, Report{}, "", "ads left in"},
 		{Settings{Ads: true, Sponsors: true, Copy: true}, Report{Cuts: []Cut{{0, 20, "sponsor", ""}}},
-			"1 sponsor read cut (20 s) · Ads allowed: self-promotion left in"},
-		{Settings{}, Report{}, "Ads allowed: ads, sponsor reads and self-promotion left in"},
-		{Settings{SelfPromo: true, Copy: true}, Report{Video: "v"}, "From YouTube · Ads allowed: sponsor reads and self-promotion left in"},
+			"1 sponsor read cut (20 s)", "self-promotion left in"},
+		{Settings{}, Report{}, "", "ads, sponsor reads and self-promotion left in"},
+		{Settings{Ads: true, Sponsors: true, SelfPromo: true}, Report{Cuts: []Cut{{0, 4, "ad", ""}}}, "1 ad cut (4 s)", "no second copy compared"},
+		{Settings{Sponsors: true}, Report{}, "", "ads and self-promotion left in"},
+		{Settings{SelfPromo: true, Copy: true}, Report{Video: "v"}, "From YouTube", "sponsor reads and self-promotion left in"},
 	} {
 		c.rep.Left = c.set.Left()
 		if c.rep.Video != "" {
 			c.rep.Left = []string{"sponsor reads", "self-promotion"} // a video's: no ads in it (planVideo)
 		}
-		if got := c.rep.Summary(); got != c.want || !c.rep.Shown() {
-			t.Errorf("%+v: %q (shown %v)", c.set, got, c.rep.Shown())
+		if got, a := c.rep.Summary(), c.rep.Allowed(); got != c.summary || a != c.alloc {
+			t.Errorf("%+v: %q, %q", c.set, got, a)
 		}
 	}
 	dir := t.TempDir()
@@ -187,8 +190,12 @@ func TestAllowedThisTime(t *testing.T) {
 	if ed, err := c.Clean(context.Background(), part, Episode{Key: "k", EID: "e"}, func(string) {}); ed != nil || err != nil {
 		t.Fatal(ed, err)
 	}
-	if r := Load(dir, "k", "e"); r == nil || r.Unchecked || r.Summary() != "Ads allowed: ads, sponsor reads and self-promotion left in" {
+	if r := Load(dir, "k", "e"); r == nil || r.Allowed() != "ads, sponsor reads and self-promotion left in" {
 		t.Errorf("nothing to remove: %+v", r)
+	}
+	// every removal on: nothing let through
+	if r := (&Report{Left: every.Left()}); r.Allowed() != "" {
+		t.Errorf("every removal on: %q", r.Allowed())
 	}
 }
 

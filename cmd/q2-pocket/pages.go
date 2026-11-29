@@ -626,7 +626,7 @@ func (a *app) adfreePage() q2spot.Reply {
 		info("Ads Learned", fmt.Sprintf("%d, recognised wherever they play again", known)))
 	if not, _ := a.notRemovedEps(); len(not) > 0 {
 		rows = append(rows, list("notremoved", "", "Ads Not Removed: "+plural(len(not), "Episode"),
-			"On the Q2 with their ads: too little memory, or Pocket crashed checking them"))
+			"On the Q2 with their ads: too little memory, Pocket crashed checking them, or ads allowed"))
 	} else {
 		rows = append(rows, info("Ads Not Removed: None", "Every episode on the Q2 was checked for ads"))
 	}
