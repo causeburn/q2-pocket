@@ -136,6 +136,17 @@ func startSigned(t *testing.T) (*app, string, *pcFake) {
 // startSignedWith is startSigned with ready saying whether the Q2 is online (syncs by themselves,
 // downloads).
 func startSignedWith(t *testing.T, ready func() bool) (*app, string, *pcFake) {
+	return startSignedOpts(t, ready, false)
+}
+
+// startByHand is startSigned with no sync but the test's own (a.sy.once): a press that asks for a sync
+// (Download All, Download Next) doesn't run one behind the test's back, which on a slow machine
+// finished before the test looked (TestSync failed so 10 times in 40 on one busy core).
+func startByHand(t *testing.T) (*app, string, *pcFake) {
+	return startSignedOpts(t, func() bool { return true }, true)
+}
+
+func startSignedOpts(t *testing.T, ready func() bool, byHand bool) (*app, string, *pcFake) {
 	f, _ := newPC(t)
 	card := t.TempDir()
 	socks, err := os.MkdirTemp("/tmp", "q2p")
@@ -153,7 +164,7 @@ func startSignedWith(t *testing.T, ready func() bool) (*app, string, *pcFake) {
 		play: filepath.Join(socks, "play"), browse: filepath.Join(socks, "b.sock"), control: filepath.Join(socks, "c.sock"),
 		star: filepath.Join(socks, "star"), starred: filepath.Join(socks, "starred"), done: filepath.Join(socks, "ringnav-done"),
 		port: 18200, resume: filepath.Join(card, "ringnav-resume"), sleep: filepath.Join(socks, "sleep"), ready: ready,
-		recut: filepath.Join(socks, "recut")}
+		recut: filepath.Join(socks, "recut"), syncByHand: byHand}
 	a, err := start(o)
 	if err != nil {
 		t.Fatal(err)
@@ -190,7 +201,7 @@ func ring(t *testing.T, card string, places ...any) {
 }
 
 func TestSync(t *testing.T) {
-	a, card, f := startSigned(t)
+	a, card, f := startByHand(t)
 	ctx := context.Background()
 	a.sy.once(ctx) // the show adopted, Up Next fetched, its episodes downloading
 	si, ok := a.lib.ByPC(podA)
@@ -471,7 +482,7 @@ func TestAllowAdsThisTime(t *testing.T) {
 // on the phone page's On the Q2 filter and its Up Next filter, its What Was Cut sheet saying why, and
 // on the Q2's Ads & Sponsors, for a Remove Ads Again once every removal is on.
 func TestAllowedIsNotRemoved(t *testing.T) {
-	a, _, _ := startSigned(t)
+	a, _, _ := startByHand(t)
 	call := phoneCall(t, a)
 	call("POST", "pc/settings", `{"allowAds":true}`)
 	if code, _ := call("POST", "pc/settings", `{"sponsors":false}`); code != 200 {
@@ -514,7 +525,7 @@ func TestAllowedIsNotRemoved(t *testing.T) {
 // All for the rest; a sync through the list ends each; Up Next's aren't touched, and leaving Up Next
 // doesn't cancel them. Stop After This One stops them too.
 func TestStarredDownloads(t *testing.T) {
-	a, _, f := startSigned(t)
+	a, _, f := startByHand(t)
 	ctx := context.Background()
 	waiting := func(id string) bool {
 		e, _ := a.lib.PCEpisode(podA, id)
@@ -947,7 +958,9 @@ func TestRemoveAdsAgain(t *testing.T) {
 	ctx := context.Background()
 	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) {
 		a.sy.once(ctx)
-		if e, _ := a.lib.PCEpisode(podA, epA1); e.OnCard {
+		// on the card, and its download's job gone too: it lands a moment before, and a press in
+		// between is "already downloading" (a slow machine's)
+		if e, _ := a.lib.PCEpisode(podA, epA1); e.OnCard && e.Job == nil {
 			break
 		}
 		if time.Since(start) > 15*time.Second {

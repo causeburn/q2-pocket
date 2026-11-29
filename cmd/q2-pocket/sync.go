@@ -166,7 +166,7 @@ func (s *syncer) listening() bool {
 
 func (s *syncer) run(ctx context.Context) {
 	for {
-		if s.a.pc.SignedIn() && s.a.online() {
+		if s.a.pc.SignedIn() && s.a.online() && !s.a.opts.syncByHand {
 			s.once(ctx)
 		}
 		select {

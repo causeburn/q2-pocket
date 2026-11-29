@@ -32,7 +32,7 @@ import (
 	"q2-pocket/internal/youtube"
 )
 
-const version = "q2-v1.19"
+const version = "q2-v1.20"
 
 // userAgent is the app's name to the hosts it fetches from: hosts count listens by it.
 var userAgent = "Q2Pocket/" + version[len("q2-v"):] + " (Shanling Q2; Q2 Pod card app)"
@@ -56,6 +56,7 @@ type options struct {
 	port                                   int
 	ready                                  func() bool // downloads may run; tests replace the Wi-Fi and card check
 	crashed                                bool        // the last run ended in a crash, as its launcher saw
+	syncByHand                             bool        // tests: a sync only when the test runs one (syncer.once), never the loop's
 }
 
 type app struct {
