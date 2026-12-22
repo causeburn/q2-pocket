@@ -91,7 +91,10 @@ type Cleaner struct {
 	Agent    string
 	PC       *pocketcasts.Client
 	Settings func() Settings
-	Free     func() int64                     // bytes of memory free for a check (-1 unknown); nil: no limit
+	Free     func() int64 // bytes of memory free for a check (-1 unknown); nil: no limit
+	// Browsing is whether the Q2's page is in use: a check waits for it to close (up to browseWait),
+	// so its memory isn't taken while the user scrolls (the user's, 2026-12-21). nil: never waits.
+	Browsing func() bool
 	Log      func(format string, args ...any) // the debug log's lines; nil for none
 	YouTube  *youtube.Client                  // episodes' YouTube videos (FindVideo); nil for none
 
@@ -177,6 +180,9 @@ const (
 // for it, Exclusive) before the episode goes on without one; tests shorten it.
 var memoryWait = 30 * time.Second
 
+// browseWait is the longest a check waits for the Q2's page to close; after it, it goes ahead.
+var browseWait = 10 * time.Minute
+
 // need is about the memory checking an episode of frames for ads takes, its peers' biggest file
 // (bytes) and the library's given.
 func need(frames int, libBytes, peerBytes int64) int64 {
@@ -226,6 +232,16 @@ func (c *Cleaner) Clean(ctx context.Context, part string, e Episode, note func(s
 	var libBytes int64
 	if fi, err := os.Stat(libPath); err == nil {
 		libBytes = fi.Size()
+	}
+	if c.Browsing != nil && set.Ads {
+		for start := time.Now(); c.Browsing() && time.Since(start) < browseWait; {
+			note("Waiting until you leave Pocket's screen to check for ads")
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(5 * time.Second):
+			}
+		}
 	}
 	done := Exclusive()
 	defer done()

@@ -289,6 +289,17 @@ func (a *app) opening(op string) bool {
 	return fresh
 }
 
+// browseFor is how long after the Q2's page last asked for anything it counts as open: a refresh
+// level asks every 2 s, a still one only as it opens. Tests shorten it.
+var browseFor = time.Minute
+
+// browsing is whether the Q2's page is likely open: an ad check waits for it (clean.Cleaner.Browsing).
+func (a *app) browsing() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return !a.pageAt.IsZero() && time.Since(a.pageAt) < browseFor
+}
+
 func (a *app) device(req q2spot.Request) q2spot.Reply {
 	a.touch(false)
 	opened := a.opening(req.Op)

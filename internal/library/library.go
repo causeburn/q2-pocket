@@ -1019,37 +1019,62 @@ func renamed(prev, eps []feed.Episode) {
 	}
 }
 
-// RefreshAll refreshes, two at a time, every show not fetched within stale; how many it tried.
+// RefreshAll refreshes every show not fetched within stale, the longest unchecked first; how many
+// it tried. Asked for by the user (stale 0), two at a time; in the background, one at a time with
+// Pace between them (the user's, 2026-12-21: 227 shows read at once held the Q2's memory down while
+// it was in use), so each feed's memory is handed back before the next.
 func (l *Library) RefreshAll(ctx context.Context, stale time.Duration) int {
 	l.mu.Lock()
-	var keys []string
+	type due struct {
+		key string
+		at  time.Time
+	}
+	var all []due
 	for _, s := range l.shows {
 		if s.c == nil || outdated(s.c.Checked, stale) || s.c.Err != "" && stale > 0 {
-			keys = append(keys, s.Key)
+			d := due{key: s.Key}
+			if s.c != nil {
+				d.at = s.c.Checked
+			}
+			all = append(all, d)
 		}
 	}
 	l.mu.Unlock()
+	sort.SliceStable(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
+	workers, gap := 2, time.Duration(0)
+	if stale > 0 {
+		workers, gap = 1, Pace
+	}
 	work := make(chan string)
 	var wg sync.WaitGroup
-	for i := 0; i < 2; i++ {
+	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for k := range work {
 				l.Refresh(ctx, k)
+				if gap > 0 {
+					select {
+					case <-time.After(gap):
+					case <-ctx.Done():
+					}
+				}
 			}
 		}()
 	}
-	for _, k := range keys {
+	for _, d := range all {
 		select {
-		case work <- k:
+		case work <- d.key:
 		case <-ctx.Done():
 		}
 	}
 	close(work)
 	wg.Wait()
-	return len(keys)
+	return len(all)
 }
+
+// Pace is the pause between two shows of a background RefreshAll; tests shorten it.
+var Pace = 3 * time.Second
 
 // outdated is whether a feed checked at t is older than stale, or checked "later" than now: the Q2's
 // clock set back (its battery flat) would otherwise hold refreshes off until it caught up.

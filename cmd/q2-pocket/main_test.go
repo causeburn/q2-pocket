@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"q2-pocket/internal/directory"
+	"q2-pocket/internal/library"
 	"q2-pocket/internal/q2spot"
 )
 
@@ -53,6 +54,8 @@ func host(t *testing.T) *httptest.Server {
 }
 
 func startApp(t *testing.T) (*app, string) {
+	library.Pace = 0
+	browseFor = 0 // downloads checked for ads with the page open, as the tests ask for them
 	card := t.TempDir()
 	socks, err := os.MkdirTemp("/tmp", "q2p") // a Unix socket's path is short on macOS
 	if err != nil {
@@ -634,5 +637,21 @@ func TestEpisodesPerShow(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(a.opts.dir, "config.json"))
 	if !strings.Contains(string(b), `"episodes_per_show": 3`) {
 		t.Fatalf("%s", b)
+	}
+}
+
+// TestBrowsingHoldsAdChecks: the Q2's page asked for anything in the last minute counts as open,
+// which an ad check waits for.
+func TestBrowsingHoldsAdChecks(t *testing.T) {
+	a, _ := startApp(t)
+	defer func() { browseFor = 0 }()
+	browseFor = time.Minute
+	spot(t, a, "menu")
+	if !a.browsing() {
+		t.Fatal("not browsing just after the menu")
+	}
+	browseFor = 0
+	if a.browsing() {
+		t.Fatal("browsing with no window")
 	}
 }
