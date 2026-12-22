@@ -11,12 +11,19 @@ import (
 )
 
 // settings is .pocket/config.json. Missing choices take their defaults: Up Next's first upNextFirst
-// episodes downloaded, played episodes kept, the sync one-way. The ad removals aren't among them:
-// they are the app's own until it stops (removals), every one on at each start.
+// episodes downloaded, played episodes kept, the sync one-way, every ad removal on.
 type settings struct {
 	Key         string `json:"web_key"`      // the QR code's: signs a browser in
 	PIN         string `json:"pin"`          // the Q2's screen's, typed with the address
 	IdleMinutes int    `json:"idle_minutes"` // stop by itself after this long unused (0: never)
+
+	// The ad removals, each switched on the Q2's Ads & Sponsors or the phone page and kept as chosen
+	// (the user's, 2026-12-22; before, locked on and reset at each start): adverts, sponsor reads,
+	// self-promotion, a second copy compared.
+	Ads       bool `json:"remove_ads"`
+	Sponsors  bool `json:"remove_sponsor_reads"`
+	SelfPromo bool `json:"remove_self_promotion"`
+	Copy      bool `json:"compare_copies"`
 
 	UpNext       int  `json:"download_up_next"`    // Up Next kept downloaded: -1 all, else its first this many
 	NextCount    int  `json:"download_next_count"` // Download Next's: the next this many of Up Next not on the Q2
@@ -80,43 +87,26 @@ func (s settings) keepCount() int {
 
 // settingsVersion 2: Up Next's default became its first upNextFirst, not all of it, so a config
 // saved before (which holds the old default, -1) takes the new one once. 3: every ad removal on
-// (the user's, 2026-11-15), self-promotion's too, once; the removals have since left the config
-// (removals), so an older one's are passed over.
-const settingsVersion = 3
+// (the user's, 2026-11-15), self-promotion's too, once. 4: the removals are the user's to
+// choose again, saved (2026-12-22); a config from before, when they were locked on, has each one on.
+const settingsVersion = 4
 
 func defaults() settings {
-	return settings{IdleMinutes: 15, UpNext: upNextFirst, NextCount: nextFirst}
+	return settings{Ads: true, Sponsors: true, SelfPromo: true, Copy: true, IdleMinutes: 15, UpNext: upNextFirst, NextCount: nextFirst}
 }
 
-// removals is the ad removals (adverts, sponsor reads, self-promotion, copies compared) as they stand
-// until Pocket stops. The user's (2026-11-15: on by default; 2026-11-16: always on, no switch;
-// 2026-11-29): every one on at each start and locked; Allow Ads This Time on the phone page unlocks
-// them, so any may be turned off, and turning Pocket off and on puts every one back on. Never saved.
-type removals struct {
-	Allowed                        bool // Allow Ads This Time pressed: the removals may be turned off
-	Ads, Sponsors, SelfPromo, Copy bool
-}
+// allRemovals is whether every ad removal is on.
+func (s settings) allRemovals() bool { return s.Ads && s.Sponsors && s.SelfPromo && s.Copy }
 
-// allRemovals is every removal on, locked: each start's.
-func allRemovals() removals {
-	return removals{Ads: true, Sponsors: true, SelfPromo: true, Copy: true}
-}
-
-// all is whether every removal is on.
-func (r removals) all() bool { return r.Ads && r.Sponsors && r.SelfPromo && r.Copy }
-
-func (a *app) removals() removals {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.rm
-}
-
-// setRemovals applies fn to the removals, for as long as Pocket runs.
-func (a *app) setRemovals(fn func(*removals)) removals {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	fn(&a.rm)
-	return a.rm
+// removalsLine is the ad removals in short, for the menu's Ads & Sponsors.
+func (s settings) removalsLine() string {
+	switch {
+	case s.allRemovals():
+		return "On"
+	case !s.Ads && !s.Sponsors: // the other two only add to these
+		return "Off"
+	}
+	return "Partly On"
 }
 
 // loadSettings reads config.json, making the key and PIN the first time; they stay, so a phone
@@ -140,6 +130,7 @@ func loadSettings(dir string) settings {
 		if s.Version < 2 && s.UpNext < 0 {
 			s.UpNext = upNextFirst
 		}
+		s.Ads, s.Sponsors, s.SelfPromo, s.Copy = true, true, true, true
 		s.Version, dirty = settingsVersion, true
 	}
 	if dirty {
@@ -168,11 +159,10 @@ func (a *app) change(fn func(*settings)) error {
 	return saveSettings(a.opts.dir, s)
 }
 
-// cleanSettings is the settings as the cleaner takes them: the removals as they stand (every one on
-// unless allowed off this time).
+// cleanSettings is the settings as the cleaner takes them.
 func (a *app) cleanSettings() clean.Settings {
-	s, r := a.settings(), a.removals()
-	return clean.Settings{Ads: r.Ads, Sponsors: r.Sponsors, SelfPromo: r.SelfPromo, Copy: r.Copy,
+	s := a.settings()
+	return clean.Settings{Ads: s.Ads, Sponsors: s.Sponsors, SelfPromo: s.SelfPromo, Copy: s.Copy,
 		YouTubeFallback: s.YouTubeFallback, YouTubeKey: s.YouTubeKey, SpotifyID: s.SpotifyID, SpotifySecret: s.SpotifySecret}
 }
 

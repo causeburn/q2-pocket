@@ -32,8 +32,8 @@ var card struct {
 }
 
 // notRemoved is whether an episode on the Q2 still has its ads, and why: no report (it was never
-// checked), one marked unchecked, or one checked with removals turned off by Allow Ads This Time (the
-// user's, 2026-11-29: listed with the rest, for a Remove Ads Again once every removal is on).
+// checked), one marked unchecked, or one checked with some removals turned off (the user's,
+// 2026-11-29: listed with the rest, for a Remove Ads Again once they are back on).
 func notRemoved(r *clean.Report) (string, bool) {
 	switch {
 	case r == nil:
@@ -44,7 +44,7 @@ func notRemoved(r *clean.Report) (string, bool) {
 		}
 		return r.Note, true
 	case len(r.Left) > 0:
-		return "Ads not removed: allowed this time, " + r.Allowed(), true
+		return "Ads not removed: turned off, " + r.Allowed(), true
 	}
 	return "", false
 }

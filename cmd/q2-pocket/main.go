@@ -32,7 +32,7 @@ import (
 	"q2-pocket/internal/youtube"
 )
 
-const version = "q2-v1.20.3"
+const version = "q2-v1.20.4"
 
 // userAgent is the app's name to the hosts it fetches from: hosts count listens by it.
 var userAgent = "Q2Pocket/" + version[len("q2-v"):] + " (Shanling Q2; Q2 Pod card app)"
@@ -75,7 +75,6 @@ type app struct {
 
 	mu       sync.Mutex
 	set      settings
-	rm       removals  // the ad removals until Pocket stops: every one on at each start
 	used     time.Time // the Q2's page or the phone's, last
 	webAt    time.Time // the phone's, last
 	ip       string
@@ -223,7 +222,7 @@ func start(o options) (*app, error) {
 	go lib.SetKeep(set.keepCount()) // older episodes let go, as Episodes Per Show has it
 	ctx, cancel := context.WithCancel(context.Background())
 	// Turned on counts as used: the Q2 stays awake while the phone scans the code.
-	a = &app{opts: o, lib: lib, pc: pc, set: set, rm: allRemovals(), state: &q2.State{Path: o.statusFile}, ctx: ctx, cancel: cancel,
+	a = &app{opts: o, lib: lib, pc: pc, set: set, state: &q2.State{Path: o.statusFile}, ctx: ctx, cancel: cancel,
 		client: &http.Client{Transport: feeds, Timeout: 10 * time.Second}, used: time.Now(),
 		web:   &http.Client{Transport: tlsroots.Transport()},
 		armed: map[string]time.Time{}, found: map[string]string{}, loads: map[string]*load{},

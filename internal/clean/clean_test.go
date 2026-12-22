@@ -147,14 +147,14 @@ func TestNotMP3(t *testing.T) {
 	}
 }
 
-// every is every removal on: the app's at each start.
+// every is every removal on: the app's unless chosen otherwise.
 var every = Settings{Ads: true, Sponsors: true, SelfPromo: true, Copy: true}
 
-// Ads allowed this time (the user's, 2026-11-29): the report keeps what was let through (Left,
+// Removals turned off (the user's, 2026-11-29): the report keeps what was let through (Left,
 // Allowed), which makes it Ads Not Removed in the app; its summary is only what was cut, never "No
 // ads found" for ads not looked for. With neither ads nor sponsor reads to remove, the episode isn't
 // checked, but still has its report.
-func TestAllowedThisTime(t *testing.T) {
+func TestRemovalsOff(t *testing.T) {
 	if l := every.Left(); len(l) != 0 {
 		t.Fatalf("every removal on: %v", l)
 	}

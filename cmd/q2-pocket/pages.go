@@ -604,29 +604,25 @@ func (a *app) adfreePage() q2spot.Reply {
 	case s.UpNext > 0:
 		upn = fmt.Sprintf("The First %d", s.UpNext)
 	}
-	rm := a.removals()
-	// shown, not switches: only the phone page's Allow Ads This Time turns one off, until Pocket stops
-	removal := func(on bool, name, sub string) q2spot.Row {
-		if on {
-			return info(name+": On", sub)
-		}
-		return info(name+": Off This Time", "Allowed on the phone page: back on once Pocket is turned off and on")
+	selfSub, copySub := "A show's plugs for itself, where SponsorBlock has them", "Downloads one when the host would send other ads"
+	if !s.Sponsors {
+		selfSub = "Works only with Remove Sponsor Reads on"
 	}
-	var rows []q2spot.Row
-	if !rm.all() {
-		rows = append(rows, info("Ads Allowed This Time", "Every removal is back on once Pocket is turned off and on"))
+	if !s.Ads {
+		copySub = "Works only with Remove Ads on"
 	}
-	rows = append(rows,
-		removal(rm.Ads, "Remove Ads", "The ads a podcast's host puts in as it serves it"),
-		removal(rm.Sponsors, "Remove Sponsor Reads", "From SponsorBlock, transcripts, chapters and show notes"),
-		removal(rm.SelfPromo, "Remove Self-Promotion", "A show's plugs for itself, where SponsorBlock has them"),
-		removal(rm.Copy, "Compare with a Second Copy", "Downloads one when the host would send other ads"),
+	rows := []q2spot.Row{
+		act("set", "ads", "Remove Ads: "+onOff(s.Ads), "The ads a podcast's host puts in as it serves it"),
+		act("set", "sponsors", "Remove Sponsor Reads: "+onOff(s.Sponsors), "From SponsorBlock, transcripts, chapters and show notes"),
+		act("set", "selfpromo", "Remove Self-Promotion: "+onOff(s.SelfPromo), selfSub),
+		act("set", "copy", "Compare with a Second Copy: "+onOff(s.Copy), copySub),
 		info("SponsorBlock", sb),
 		info("So Far", join(plural(ads, "ad")+" and "+plural(sp, "sponsor read")+" cut", length(int(sec)), "from "+plural(eps, "episode"))),
-		info("Ads Learned", fmt.Sprintf("%d, recognised wherever they play again", known)))
+		info("Ads Learned", fmt.Sprintf("%d, recognised wherever they play again", known)),
+	}
 	if not, _ := a.notRemovedEps(); len(not) > 0 {
 		rows = append(rows, list("notremoved", "", "Ads Not Removed: "+plural(len(not), "Episode"),
-			"On the Q2 with their ads: too little memory, Pocket crashed checking them, or ads allowed"))
+			"On the Q2 with their ads: too little memory, Pocket crashed checking them, or removal turned off"))
 	} else {
 		rows = append(rows, info("Ads Not Removed: None", "Every episode on the Q2 was checked for ads"))
 	}
@@ -744,8 +740,18 @@ func (a *app) setOption(name string) q2spot.Reply {
 	msg := ""
 	err := a.change(func(s *settings) {
 		switch name {
-		case "ads", "sponsors", "selfpromo", "copy": // an older page's row: only Allow Ads This Time turns one off
-			msg = "Ad removal stays on: Allow Ads This Time on the phone page"
+		case "ads":
+			s.Ads = !s.Ads
+			msg = "Remove ads: " + onOff(s.Ads)
+		case "sponsors":
+			s.Sponsors = !s.Sponsors
+			msg = "Remove sponsor reads: " + onOff(s.Sponsors)
+		case "selfpromo":
+			s.SelfPromo = !s.SelfPromo
+			msg = "Remove self-promotion: " + onOff(s.SelfPromo)
+		case "copy":
+			s.Copy = !s.Copy
+			msg = "Second copy compared: " + onOff(s.Copy)
 		case "nextn":
 			cur, next := s.nextCount(), nextChoices[0]
 			for i, c := range nextChoices {

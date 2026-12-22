@@ -2,6 +2,12 @@
 
 What changed in this fork, newest first. It starts from [group-a-study/q2-pocket](https://github.com/group-a-study/q2-pocket) v1.20; for anything before that, see the original's history.
 
+## v1.20.4 (2026-12-22)
+
+- Turn ad removal on and off right on the Q2: on **Ads & Sponsors**, press **Remove Ads**, **Remove Sponsor Reads**, **Remove Self-Promotion** or **Compare with a Second Copy**. The phone page has the same four switches.
+- Your choices are kept when Pocket or the Q2 restarts. All four start on.
+- **Allow Ads This Time** is gone, since the switches replace it.
+
 ## v1.20.3 (2026-12-21)
 
 - Ad checks wait while you're using Pocket's page on the Q2, and start about a minute after you stop. After 10 minutes of waiting the check goes ahead anyway. The download says it's waiting.

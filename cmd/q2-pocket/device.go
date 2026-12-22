@@ -558,12 +558,9 @@ func (a *app) menu() q2spot.Reply {
 	rows = append(rows, q2spot.Row{Kind: "search", Title: "Search Podcasts", Subtitle: "By name, or type a feed's address"})
 	s := a.settings()
 	_, ads, sp, sec, _ := a.cutSoFar()
-	adSub := "Ads Allowed This Time"
-	if a.removals().all() {
-		adSub = "On"
-		if ads+sp > 0 {
-			adSub = join("On", plural(ads+sp, "cut"), length(int(sec)))
-		}
+	adSub := s.removalsLine()
+	if ads+sp > 0 {
+		adSub = join(adSub, plural(ads+sp, "cut"), length(int(sec)))
 	}
 	rows = append(rows, list("adfree", "", "Ads & Sponsors", adSub))
 	if in {

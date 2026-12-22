@@ -195,7 +195,6 @@ type pcBody struct {
 
 	Ads, Sponsors, SelfPromo, Copy, DeletePlayed, TwoWay *bool
 	YouTubeFallback                                      *bool
-	AllowAds                                             *bool // Allow Ads This Time (true), or every removal back on (false)
 	UpNext                                               *int
 	NextCount                                            *int // Download Next's count, chosen on the page
 	Count                                                int  // Download Next's (0: stop)
@@ -247,46 +246,24 @@ func (w *web) pc(rw http.ResponseWriter, r *http.Request, route string, post boo
 		a.sy.kick()
 		ok()
 	case route == "settings" && !post:
-		s, rm := a.settings(), a.removals()
+		s := a.settings()
 		eps, ads, sp, sec, known := a.cutSoFar()
-		reply(rw, http.StatusOK, map[string]any{"ads": rm.Ads, "sponsors": rm.Sponsors, "selfPromo": rm.SelfPromo,
-			"copy": rm.Copy, "adsAllowed": rm.Allowed, "upNext": s.UpNext, "deletePlayed": s.DeletePlayed, "twoWay": s.TwoWay,
+		reply(rw, http.StatusOK, map[string]any{"ads": s.Ads, "sponsors": s.Sponsors, "selfPromo": s.SelfPromo,
+			"copy": s.Copy, "upNext": s.UpNext, "deletePlayed": s.DeletePlayed, "twoWay": s.TwoWay,
 			"youtube": s.YouTubeKey != "", "youtubeFallback": s.YouTubeFallback,
 			"spotify": s.SpotifyID != "" && s.SpotifySecret != "", "idleMinutes": s.IdleMinutes,
 			"cut": map[string]any{"episodes": eps, "ads": ads, "sponsors": sp, "seconds": sec, "learned": known}})
 	case route == "settings" && post:
-		// the ad removals: locked on until Allow Ads This Time, and kept only until Pocket stops
-		turned := body.Ads != nil || body.Sponsors != nil || body.SelfPromo != nil || body.Copy != nil
-		if turned && !a.removals().Allowed && (body.AllowAds == nil || !*body.AllowAds) {
-			refuse(rw, http.StatusForbidden, "Press Allow Ads This Time first")
-			return
-		}
-		if body.AllowAds != nil || turned {
-			a.setRemovals(func(r *removals) {
-				if body.AllowAds != nil {
-					if *body.AllowAds {
-						r.Allowed = true
-					} else {
-						*r = allRemovals()
-					}
-				}
-				if !r.Allowed {
-					return
-				}
-				for _, kv := range []struct{ p, v *bool }{{&r.Ads, body.Ads}, {&r.Sponsors, body.Sponsors},
-					{&r.SelfPromo, body.SelfPromo}, {&r.Copy, body.Copy}} {
-					if kv.v != nil {
-						*kv.p = *kv.v
-					}
-				}
-			})
-		}
 		err := a.change(func(s *settings) {
 			set := func(p *bool, v *bool) {
 				if v != nil {
 					*p = *v
 				}
 			}
+			set(&s.Ads, body.Ads)
+			set(&s.Sponsors, body.Sponsors)
+			set(&s.SelfPromo, body.SelfPromo)
+			set(&s.Copy, body.Copy)
 			set(&s.DeletePlayed, body.DeletePlayed)
 			if body.NextCount != nil && slices.Contains(nextChoices, *body.NextCount) { // Download Next's count, chosen
 				s.NextCount = *body.NextCount

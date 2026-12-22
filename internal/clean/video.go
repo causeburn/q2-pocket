@@ -284,7 +284,7 @@ func (c *Cleaner) planVideo(ctx context.Context, e Episode, vc *VideoCopy) bool 
 			vc.Left = append(vc.Left, l)
 		}
 	}
-	if !set.Sponsors { // sponsor reads allowed this time: left in, nothing wanting a check
+	if !set.Sponsors { // sponsor reads' removal turned off: left in, nothing wanting a check
 		vc.Cuts = nil
 		return true
 	}

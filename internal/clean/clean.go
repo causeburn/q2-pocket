@@ -51,7 +51,7 @@ type Settings struct {
 
 // Left is what the settings leave in, as a report keeps it (Report.Left): "ads", "sponsor reads",
 // "self-promotion" (with sponsor reads too), "second copy" (not compared); none with every removal
-// on. Only Allow Ads This Time turns one off (the user's, 2026-11-29).
+// on.
 func (s Settings) Left() []string {
 	var out []string
 	if !s.Ads {
@@ -130,8 +130,8 @@ type Report struct {
 	// are seconds of the video. Shift is how many seconds longer the feed's copy runs (FromFeed).
 	Video string  `json:"video,omitempty"`
 	Shift float64 `json:"shift,omitempty"`
-	// Left: the removals turned off as it was checked (Settings.Left), the user having allowed ads
-	// this time. The app lists it as Ads Not Removed, why being what was let through (Allowed), for a
+	// Left: the removals turned off as it was checked (Settings.Left), the user's choice.
+	// The app lists it as Ads Not Removed, why being what was let through (Allowed), for a
 	// Remove Ads Again with every removal on (the user's, 2026-11-29).
 	Left []string `json:"left_in,omitempty"`
 }
@@ -220,7 +220,7 @@ func (c *Cleaner) Clean(ctx context.Context, part string, e Episode, note func(s
 	set := c.Settings()
 	rep := &Report{Checked: time.Now(), Left: set.Left()}
 	c.keepNotes(ctx, e)
-	if !set.Ads && !set.Sponsors { // allowed this time: nothing to check it for
+	if !set.Ads && !set.Sponsors { // both turned off: nothing to check it for
 		c.save(e, rep)
 		c.uncutTranscript(ctx, e)
 		return nil, nil
@@ -802,7 +802,7 @@ func (r *Report) Slots() int {
 // episode's timeline leaves these out, and sponsor reads are timed on it.
 func (k Cut) stitched() bool { return k.Kind == "ad" || k.Kind == "slot" }
 
-// Allowed is what was let through, ads allowed this time (Left): "sponsor reads and self-promotion
+// Allowed is what was let through, removals turned off (Left): "sponsor reads and self-promotion
 // left in", "no second copy compared"; "" with every removal on. The app lists such an episode as Ads
 // Not Removed (the user's, 2026-11-29), this its reason.
 func (r *Report) Allowed() string {
@@ -837,7 +837,7 @@ func andList(s []string) string {
 }
 
 // Summary is the report in a few words, for an episode's row: "4 ads and 1 sponsor read cut (3
-// min)", "No ads found", or why it wasn't checked. What ads allowed this time let through isn't in
+// min)", "No ads found", or why it wasn't checked. What a removal turned off let through isn't in
 // it: that is the row's Ads Not Removed (Allowed).
 func (r *Report) Summary() string {
 	if r == nil {
