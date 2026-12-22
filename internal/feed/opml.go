@@ -10,7 +10,7 @@ import (
 )
 
 // Outline is one subscription in an OPML file, the format every podcast app imports and exports.
-// Key, Folder, Auto, PC and Hidden are this app's own attributes (other apps ignore them): the
+// Key, Folder, Auto, PC, Hidden and Ads are this app's own attributes (other apps ignore them): the
 // show's id, kept when its feed moves, its folder on the card, whether new episodes download by
 // themselves, its Pocket Casts id, and whether it is only kept for episodes in Up Next or Starred
 // (not subscribed).
@@ -22,6 +22,7 @@ type Outline struct {
 	Auto   bool
 	PC     string
 	Hidden bool
+	Ads    string // its own Ad Removal: "" the app's settings, "on" or "off" always
 }
 
 type opmlDoc struct {
@@ -41,6 +42,7 @@ type opmlEntry struct {
 	Auto     string      `xml:"q2auto,attr,omitempty"`
 	PC       string      `xml:"q2pc,attr,omitempty"`
 	Hidden   string      `xml:"q2hidden,attr,omitempty"`
+	Ads      string      `xml:"q2ads,attr,omitempty"`
 	Children []opmlEntry `xml:"outline"`
 }
 
@@ -67,7 +69,7 @@ func ParseOPML(r io.Reader) ([]Outline, error) {
 					t = strings.TrimSpace(e.Text)
 				}
 				out = append(out, Outline{Title: q2spot.Cut(t, MaxText), URL: u, Key: e.Key, Folder: e.Folder,
-					Auto: e.Auto == "1", PC: e.PC, Hidden: e.Hidden == "1"})
+					Auto: e.Auto == "1", PC: e.PC, Hidden: e.Hidden == "1", Ads: e.Ads})
 			}
 			walk(e.Children)
 		}
@@ -80,7 +82,7 @@ func ParseOPML(r io.Reader) ([]Outline, error) {
 func WriteOPML(title string, subs []Outline) []byte {
 	doc := opmlDoc{Version: "2.0", Title: title}
 	for _, s := range subs {
-		e := opmlEntry{Text: s.Title, Title: s.Title, Type: "rss", XMLURL: s.URL, Key: s.Key, Folder: s.Folder, PC: s.PC}
+		e := opmlEntry{Text: s.Title, Title: s.Title, Type: "rss", XMLURL: s.URL, Key: s.Key, Folder: s.Folder, PC: s.PC, Ads: s.Ads}
 		if s.Auto {
 			e.Auto = "1"
 		}

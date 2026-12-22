@@ -38,7 +38,8 @@ Device
 Q2 Pod runs /bin/sh /mnt/mmc/.pocket/run when Streaming's Pocket row is pressed and it isn't
 running. The launcher copies q2-pocket and itself to /tmp and leaves the card at once, so USB
 storage can always take the card. The loop restarts it after a failure, waiting 5 s and doubling to
-a minute, and leaves its pid in /tmp/q2-pocket. An exit of 0 (turned off from the Q2, or idle 15
+a minute, and leaves its pid in /tmp/q2-pocket. The app has oom_score_adj 1000, so the kernel, out of
+memory, ends it and not the player; the loop then restarts it. An exit of 0 (turned off from the Q2, or idle 15
 minutes with nothing to download) ends the loop. A TERM to it stops q2-pocket cleanly, keeping a
 download under way in .pocket/partial to resume. Q2 Pod sends it for Stop Streaming Services,
 Home's Rockbox row, an Apps update or remove, and USB storage (after which it starts it again).
@@ -87,15 +88,17 @@ is "refresh" is asked again every 2 s while on screen.
       Sync Now, Phone Page (remote), Refresh All, Turn Off Pocket. Signed out: New Episodes, Podcasts,
       Downloaded, Downloads, Discover, Sleep Timer, Search Podcasts, Ads & Sponsors, Sign In to
       Pocket Casts (remote), Refresh All, Turn Off Pocket; refresh while fetching, downloading or syncing
-  shows
-      list rows: show <key>
+  shows [cursor]
+      from 20 shows on, A to Z (letters); then list rows: show <key>
+  letters, letter <letter> [cursor]
+      the letters shows start with, and one letter's shows
   show <key> [cursor]
       Show Options (opts <key>), then 40 episodes a page, newest first. An episode on the card is a
       local row: its path, context album (Q2 Pod plays the folder in name order, so on into the
       show's later episodes), position del:<key>:<eid>. Otherwise action get <key>:<eid>, or cancel
       while waiting or downloading
   opts <key>
-      refresh1, auto, getlatest, wipe and unsub (each of the last two asks for a second press
+      refresh1, auto, showads, getlatest, wipe and unsub (each of the last two asks for a second press
       within 5 s), and the feed's host (the rest of its address may hold a paid feed's key)
   latest [cursor], downloaded [cursor]
       the newest 100 episodes of every show; every episode on the card

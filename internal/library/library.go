@@ -37,7 +37,7 @@ import (
 )
 
 const (
-	MaxEpisodes = 500      // kept a show, newest first; older ones the feed still lists are dropped
+	MaxEpisodes = 500      // kept a show at most, newest first; older ones the feed still lists are dropped
 	MaxFeed     = 32 << 20 // bytes of a feed read; a longer one keeps the episodes read by then
 	autoMax     = 3        // new episodes one refresh downloads by itself
 )
@@ -82,6 +82,22 @@ type Show struct {
 	Auto                    bool
 	PC                      string // Pocket Casts' id: its episodes come from Pocket Casts
 	Hidden                  bool   // not subscribed: kept for its episodes in Up Next, Starred…
+	Ads                     string // its own Ad Removal: AdsDefault, AdsOn or AdsOff
+}
+
+// A show's Ad Removal: as the app's settings have it, or always all of it, or none.
+const (
+	AdsDefault = ""
+	AdsOn      = "on"
+	AdsOff     = "off"
+)
+
+// adsChoice is s if it is a show's Ad Removal, else AdsDefault (a file edited by hand).
+func adsChoice(s string) string {
+	if s == AdsOn || s == AdsOff {
+		return s
+	}
+	return AdsDefault
 }
 
 // cache is feeds/<key>.json.
@@ -143,6 +159,7 @@ type ShowInfo struct {
 	Key, URL, Title, Author, Folder, Image string
 	PC                                     string
 	Auto, Hidden                           bool
+	Ads                                    string // its own Ad Removal: AdsDefault, AdsOn or AdsOff
 	Episodes, OnCard                       int
 	Latest, Checked                        time.Time
 	Refreshing, Fetched                    bool
@@ -198,7 +215,7 @@ func Open(o Options) (*Library, error) {
 		if l.byURL(ol.URL) != nil {
 			continue
 		}
-		s := &show{Show: Show{Key: ol.Key, URL: ol.URL, Title: ol.Title, Folder: ol.Folder, Auto: ol.Auto, PC: ol.PC, Hidden: ol.Hidden}}
+		s := &show{Show: Show{Key: ol.Key, URL: ol.URL, Title: ol.Title, Folder: ol.Folder, Auto: ol.Auto, PC: ol.PC, Hidden: ol.Hidden, Ads: adsChoice(ol.Ads)}}
 		if s.Key == "" || l.find(s.Key) != nil { // none, or another show's (a file edited by hand)
 			s.Key, dirty = KeyFor(ol.URL), true
 			for l.find(s.Key) != nil {
@@ -264,12 +281,12 @@ func (l *Library) byURL(u string) *show {
 
 func (l *Library) sort() {
 	sort.SliceStable(l.shows, func(i, j int) bool {
-		return strings.ToLower(sortTitle(l.shows[i].Title)) < strings.ToLower(sortTitle(l.shows[j].Title))
+		return strings.ToLower(SortTitle(l.shows[i].Title)) < strings.ToLower(SortTitle(l.shows[j].Title))
 	})
 }
 
-// sortTitle leaves a leading "The " out, as the Q2's Library sorts artists.
-func sortTitle(s string) string {
+// SortTitle leaves a leading "The " out, as the Q2's Library sorts artists.
+func SortTitle(s string) string {
 	if len(s) > 4 && strings.EqualFold(s[:4], "the ") {
 		return s[4:]
 	}
@@ -299,7 +316,7 @@ func (l *Library) folderFor(title, key string) string {
 func (l *Library) outlines() []feed.Outline {
 	out := make([]feed.Outline, 0, len(l.shows))
 	for _, s := range l.shows {
-		out = append(out, feed.Outline{Title: s.Title, URL: s.URL, Key: s.Key, Folder: s.Folder, Auto: s.Auto, PC: s.PC, Hidden: s.Hidden})
+		out = append(out, feed.Outline{Title: s.Title, URL: s.URL, Key: s.Key, Folder: s.Folder, Auto: s.Auto, PC: s.PC, Hidden: s.Hidden, Ads: s.Ads})
 	}
 	return out
 }
@@ -332,7 +349,7 @@ func (l *Library) saveCache(key string, b []byte) {
 
 func info(s *show) ShowInfo {
 	si := ShowInfo{Key: s.Key, URL: s.URL, Title: s.Title, Folder: s.Folder, Auto: s.Auto, Refreshing: s.busy,
-		PC: s.PC, Hidden: s.Hidden}
+		PC: s.PC, Hidden: s.Hidden, Ads: s.Ads}
 	if c := s.c; c != nil {
 		si.Fetched = !c.Checked.IsZero()
 		si.Author, si.Image, si.Checked, si.Err = c.Author, c.Image, c.Checked, c.Err
@@ -346,12 +363,28 @@ func info(s *show) ShowInfo {
 
 // Shows is every subscription, by title, with how many episodes are on the card (not the shows
 // kept only for an episode).
-func (l *Library) Shows() []ShowInfo {
+func (l *Library) Shows() []ShowInfo { return l.ShowsWhere(nil) }
+
+// Titles is every subscription's title, sorted as Shows is, without reading the card.
+func (l *Library) Titles() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []string
+	for _, s := range l.shows {
+		if !s.Hidden {
+			out = append(out, s.Title)
+		}
+	}
+	return out
+}
+
+// ShowsWhere is Shows, only those whose titles want takes (nil: all), so only their folders are read.
+func (l *Library) ShowsWhere(want func(title string) bool) []ShowInfo {
 	l.mu.Lock()
 	out := make([]ShowInfo, 0, len(l.shows))
 	names := make([]map[string]string, 0, len(l.shows))
 	for _, s := range l.shows {
-		if s.Hidden {
+		if s.Hidden || want != nil && !want(s.Title) {
 			continue
 		}
 		out = append(out, info(s))
@@ -782,8 +815,8 @@ func (l *Library) Subscribe(ctx context.Context, raw string) (ShowInfo, error) {
 
 func cacheOf(f *feed.Feed, etag, modified string) *cache {
 	eps := f.Episodes
-	if len(eps) > MaxEpisodes {
-		eps = append([]feed.Episode(nil), eps[:MaxEpisodes]...) // the rest let go
+	if n := keepCount(); len(eps) > n {
+		eps = append([]feed.Episode(nil), eps[:n]...) // the rest let go
 	}
 	return &cache{Title: f.Title, Author: f.Author, Image: f.Image, Episodes: eps,
 		ETag: etag, Modified: modified, Checked: time.Now()}
@@ -837,7 +870,7 @@ func (l *Library) Import(outlines []feed.Outline) int {
 		if title == "" {
 			title = u
 		}
-		s := &show{Show: Show{Key: key, URL: u, Title: title, Auto: ol.Auto}}
+		s := &show{Show: Show{Key: key, URL: u, Title: title, Auto: ol.Auto, Ads: adsChoice(ol.Ads)}}
 		s.Folder = l.folderFor(title, key)
 		l.shows = append(l.shows, s)
 		n++
@@ -882,8 +915,36 @@ func (l *Library) SetAuto(key string, on bool) error {
 	return l.saveOPML()
 }
 
+// SetAds sets a show's own Ad Removal.
+func (l *Library) SetAds(key, choice string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s := l.find(key)
+	if s == nil {
+		return ErrNoShow
+	}
+	s.Ads = adsChoice(choice)
+	return l.saveOPML()
+}
+
+// Ads is a show's own Ad Removal; AdsDefault for one not here.
+func (l *Library) Ads(key string) string { return l.AdsChoices()[key] }
+
+// AdsChoices is the shows with an Ad Removal of their own, by key.
+func (l *Library) AdsChoices() map[string]string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := map[string]string{}
+	for _, s := range l.shows {
+		if s.Ads != AdsDefault {
+			out[s.Key] = s.Ads
+		}
+	}
+	return out
+}
+
 // Refresh fetches a show's feed again (conditionally), keeping episodes the feed no longer lists
-// up to MaxEpisodes, and queues new episodes when the show downloads them by itself. A refresh
+// up to the Episodes Per Show count (SetKeep), and those on the card, and queues new episodes when the show downloads them by itself. A refresh
 // already under way is left to finish.
 func (l *Library) Refresh(ctx context.Context, key string) error { return l.refresh(ctx, key, false) }
 
@@ -901,7 +962,7 @@ func (l *Library) refresh(ctx context.Context, key string, full bool) error {
 		return nil
 	}
 	s.busy = true
-	u, prev := s.URL, s.c
+	u, prev, folder := s.URL, s.c, s.Folder
 	etag, modified := "", ""
 	if prev != nil && len(prev.Episodes) > 0 && !full {
 		etag, modified = prev.ETag, prev.Modified
@@ -917,6 +978,7 @@ func (l *Library) refresh(ctx context.Context, key string, full bool) error {
 		r, err = l.fetch(ctx, u, etag, modified, prev == nil)
 	}
 	done()
+	on := l.onCard(folder) // outside l.mu: a downloaded episode stays, whatever its age (keepOnCard)
 
 	l.mu.Lock()
 	s.busy = false
@@ -957,10 +1019,12 @@ func (l *Library) refresh(ctx context.Context, key string, full bool) error {
 				}
 			}
 			for _, e := range prev.Episodes { // ones the feed has dropped, kept (those added from the account always)
-				if !seen[e.GUID] && (len(nc.Episodes) < MaxEpisodes || e.Extra) {
+				if !seen[e.GUID] && (len(nc.Episodes) < keepCount() || e.Extra) {
 					nc.Episodes = append(nc.Episodes, e)
 				}
 			}
+		}
+		if keepOnCard(nc, s.names, on, r.Feed.Episodes, prev) || prev != nil {
 			sort.SliceStable(nc.Episodes, func(i, j int) bool { return nc.Episodes[i].Date.After(nc.Episodes[j].Date) })
 		}
 		c = nc
@@ -1016,37 +1080,62 @@ func renamed(prev, eps []feed.Episode) {
 	}
 }
 
-// RefreshAll refreshes, two at a time, every show not fetched within stale; how many it tried.
+// RefreshAll refreshes every show not fetched within stale, the longest unchecked first; how many
+// it tried. Asked for by the user (stale 0), two at a time; in the background, one at a time with
+// Pace between them (the user's, 2026-12-21: 227 shows read at once held the Q2's memory down while
+// it was in use), so each feed's memory is handed back before the next.
 func (l *Library) RefreshAll(ctx context.Context, stale time.Duration) int {
 	l.mu.Lock()
-	var keys []string
+	type due struct {
+		key string
+		at  time.Time
+	}
+	var all []due
 	for _, s := range l.shows {
 		if s.c == nil || outdated(s.c.Checked, stale) || s.c.Err != "" && stale > 0 {
-			keys = append(keys, s.Key)
+			d := due{key: s.Key}
+			if s.c != nil {
+				d.at = s.c.Checked
+			}
+			all = append(all, d)
 		}
 	}
 	l.mu.Unlock()
+	sort.SliceStable(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
+	workers, gap := 2, time.Duration(0)
+	if stale > 0 {
+		workers, gap = 1, Pace
+	}
 	work := make(chan string)
 	var wg sync.WaitGroup
-	for i := 0; i < 2; i++ {
+	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for k := range work {
 				l.Refresh(ctx, k)
+				if gap > 0 {
+					select {
+					case <-time.After(gap):
+					case <-ctx.Done():
+					}
+				}
 			}
 		}()
 	}
-	for _, k := range keys {
+	for _, d := range all {
 		select {
-		case work <- k:
+		case work <- d.key:
 		case <-ctx.Done():
 		}
 	}
 	close(work)
 	wg.Wait()
-	return len(keys)
+	return len(all)
 }
+
+// Pace is the pause between two shows of a background RefreshAll; tests shorten it.
+var Pace = 3 * time.Second
 
 // outdated is whether a feed checked at t is older than stale, or checked "later" than now: the Q2's
 // clock set back (its battery flat) would otherwise hold refreshes off until it caught up.
@@ -1109,4 +1198,92 @@ func (l *Library) DeleteAll(key string) (int, int64, error) {
 		os.Remove(filepath.Dir(eps[0].Path))
 	}
 	return n, size, nil
+}
+
+// keep is how many episodes a show keeps, newest first (the Episodes Per Show setting, the user's,
+// 2026-12-21): every show's are in memory while Pocket runs, so fewer leaves the Q2 more of it.
+var keep atomic.Int32
+
+func init() { keep.Store(MaxEpisodes) }
+
+func keepCount() int { return int(keep.Load()) }
+
+// SetKeep makes each show keep its newest n episodes (1 to MaxEpisodes), letting the older ones go
+// now, in memory and in its saved copy. An episode on the card, or one added from the account,
+// stays whatever its age. A larger n brings older ones back as each show's feed is next read.
+// It reads the card for each show it trims, so it runs outside any request.
+func (l *Library) SetKeep(n int) {
+	n = max(1, min(n, MaxEpisodes))
+	was := int(keep.Swap(int32(n)))
+	l.mu.Lock()
+	if n > was { // each show's next read is in full, not "not modified", so the older ones come back
+		for _, s := range l.shows {
+			if s.c != nil && (s.c.ETag != "" || s.c.Modified != "") {
+				c := *s.c
+				c.ETag, c.Modified = "", ""
+				s.c = &c
+			}
+		}
+	}
+	var long []*show
+	var folders []string
+	for _, s := range l.shows {
+		if s.c != nil && len(s.c.Episodes) > n {
+			long, folders = append(long, s), append(folders, s.Folder)
+		}
+	}
+	l.mu.Unlock()
+	for i, s := range long {
+		on := l.onCard(folders[i]) // outside l.mu, as Downloaded reads it
+		l.mu.Lock()
+		if s.c == nil || len(s.c.Episodes) <= n || keepCount() != n {
+			l.mu.Unlock()
+			continue
+		}
+		kept := make([]feed.Episode, 0, n)
+		for i, e := range s.c.Episodes {
+			if i < n || e.Extra {
+				kept = append(kept, e)
+			} else if name, ok := s.names[EpisodeID(e.GUID)]; ok && on[strings.ToLower(name)] != nil {
+				kept = append(kept, e)
+			}
+		}
+		c := *s.c
+		c.Episodes = kept
+		s.setCache(&c)
+		b, _ := json.Marshal(&c)
+		key := s.Key
+		l.mu.Unlock()
+		l.saveCache(key, b)
+	}
+}
+
+// keepOnCard adds back to c the episodes on the card (by their file names, names) that the Episodes
+// Per Show count let go, from the feed as read (feedEps) or the show's last copy (prev), so a
+// downloaded episode stays in the show and in Downloaded however old it is.
+func keepOnCard(c *cache, names map[string]string, on map[string]os.DirEntry, feedEps []feed.Episode, prev *cache) bool {
+	if len(on) == 0 || len(names) == 0 {
+		return false
+	}
+	n := len(c.Episodes)
+	have := make(map[string]bool, len(c.Episodes))
+	for _, e := range c.Episodes {
+		have[e.GUID] = true
+	}
+	add := func(eps []feed.Episode) {
+		for _, e := range eps {
+			if have[e.GUID] {
+				continue
+			}
+			if name, ok := names[EpisodeID(e.GUID)]; ok && on[strings.ToLower(name)] != nil {
+				c.Episodes = append(c.Episodes, e)
+				have[e.GUID] = true
+			}
+		}
+	}
+	add(feedEps)
+	if prev != nil {
+		add(prev.Episodes)
+	}
+	return len(c.Episodes) > n
 }

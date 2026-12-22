@@ -390,69 +390,59 @@ func phoneCall(t *testing.T, a *app) func(method, path, body string) (int, map[s
 	}
 }
 
-// Ads & Sponsors (the user's, 2026-11-29): every removal on and locked at each start; Allow Ads This
-// Time on the phone page unlocks them, to untick any, and the cleaner takes what is left on; turned
-// off and on, Pocket has every one on again. The Q2's page shows them, never as switches.
-func TestAllowAdsThisTime(t *testing.T) {
+// Ads & Sponsors (the user's, 2026-12-22): each ad removal is on until pressed on the Q2 or unticked on
+// the phone page, at once, the two showing the same; the cleaner takes what is on; and the choices last
+// when Pocket is turned off and on.
+func TestRemovalSwitches(t *testing.T) {
 	a, _ := startApp(t)
+	names := []struct{ id, title string }{{"ads", "Remove Ads"}, {"sponsors", "Remove Sponsor Reads"},
+		{"selfpromo", "Remove Self-Promotion"}, {"copy", "Compare with a Second Copy"}}
 	r := spot(t, a, "adfree")
-	for _, title := range []string{"Remove Ads: On", "Remove Sponsor Reads: On", "Remove Self-Promotion: On",
-		"Compare with a Second Copy: On"} {
-		if row := findRow(t, r, title); row[1] == "set" {
+	for _, n := range names {
+		if row := findRow(t, r, n.title+": On"); row[1] != "set" || row[4] != n.id {
 			t.Fatalf("%v", row)
 		}
 	}
-	if strings.Contains(fmt.Sprint(r.rows), "Ads Allowed This Time") {
-		t.Errorf("allowed before anything was pressed: %v", r.rows)
-	}
-	if r := spot(t, a, "set", "ads"); !strings.HasPrefix(r.message, "Ad removal stays on") || !a.removals().all() {
-		t.Errorf("an older page's switch: %+v", r)
-	}
-	call := phoneCall(t, a)
-	// locked: a switch is refused, and nothing changes
-	if code, out := call("POST", "pc/settings", `{"ads":false}`); code != http.StatusForbidden || out["error"] == nil {
-		t.Errorf("a switch while locked: %d %v", code, out)
-	}
-	if _, s := call("GET", "pc/settings", ""); s["ads"] != true || s["adsAllowed"] != false || !a.cleanSettings().Ads {
-		t.Errorf("locked: %v", s)
-	}
-	// Allow Ads This Time: still every one on, now each may be turned off
-	if code, _ := call("POST", "pc/settings", `{"allowAds":true}`); code != 200 {
-		t.Fatal(code)
-	}
-	if _, s := call("GET", "pc/settings", ""); s["adsAllowed"] != true || s["ads"] != true || s["sponsors"] != true {
-		t.Errorf("allowed: %v", s)
-	}
-	if code, _ := call("POST", "pc/settings", `{"sponsors":false,"copy":false}`); code != 200 {
-		t.Fatal(code)
-	}
-	c := a.cleanSettings()
-	if !c.Ads || c.Sponsors || !c.SelfPromo || c.Copy {
-		t.Errorf("the cleaner's: %+v", c)
-	}
-	r = spot(t, a, "adfree")
-	findRow(t, r, "Ads Allowed This Time")
-	findRow(t, r, "Remove Sponsor Reads: Off This Time")
-	findRow(t, r, "Compare with a Second Copy: Off This Time")
-	findRow(t, r, "Remove Ads: On")
-	if row := findRow(t, spot(t, a, "menu"), "Ads & Sponsors"); row[3] != "Ads Allowed This Time" {
+	if row := findRow(t, spot(t, a, "menu"), "Ads & Sponsors"); row[3] != "On" {
 		t.Errorf("menu row %v", row)
 	}
-	// never saved
-	if b, _ := os.ReadFile(filepath.Join(a.opts.dir, "config.json")); strings.Contains(string(b), "remove_") ||
-		strings.Contains(string(b), "compare_copies") {
-		t.Errorf("saved: %s", b)
+	call := phoneCall(t, a)
+	// each by itself: one press off, the phone page and the cleaner with it, one press on
+	for i, n := range names {
+		if r := spot(t, a, "set", n.id); !strings.HasSuffix(r.message, ": Off") {
+			t.Fatalf("%s: %+v", n.id, r)
+		}
+		r := spot(t, a, "adfree")
+		_, s := call("GET", "pc/settings", "")
+		c := a.cleanSettings()
+		for j, on := range []struct {
+			phone any
+			clean bool
+		}{{s["ads"], c.Ads}, {s["sponsors"], c.Sponsors}, {s["selfPromo"], c.SelfPromo}, {s["copy"], c.Copy}} {
+			want := i != j
+			findRow(t, r, names[j].title+": "+onOff(want))
+			if on.phone != want || on.clean != want {
+				t.Errorf("%s off: %s is %v on the phone, %v for the cleaner", n.id, names[j].id, on.phone, on.clean)
+			}
+		}
+		if row := findRow(t, spot(t, a, "menu"), "Ads & Sponsors"); row[3] != "Some ad removal is off" {
+			t.Errorf("menu row %v", row)
+		}
+		if r := spot(t, a, "set", n.id); !strings.HasSuffix(r.message, ": On") {
+			t.Fatalf("%s: %+v", n.id, r)
+		}
 	}
-	// every one back on, locked again, without a restart
-	if code, _ := call("POST", "pc/settings", `{"allowAds":false}`); code != 200 || !a.removals().all() || a.removals().Allowed {
-		t.Errorf("back on: %d %+v", code, a.removals())
+	// the phone page's switches need no unlocking, and show on the Q2
+	if code, _ := call("POST", "pc/settings", `{"ads":false,"sponsors":false}`); code != 200 {
+		t.Fatal(code)
 	}
-	// turned off and on: every one on, locked
-	call("POST", "pc/settings", `{"allowAds":true}`)
-	call("POST", "pc/settings", `{"ads":false,"sponsors":false,"selfPromo":false,"copy":false}`)
-	if c := a.cleanSettings(); c.Ads || c.Sponsors || c.SelfPromo || c.Copy {
-		t.Fatalf("all off: %+v", c)
+	r = spot(t, a, "adfree")
+	findRow(t, r, "Remove Ads: Off")
+	findRow(t, r, "Remove Sponsor Reads: Off")
+	if row := findRow(t, spot(t, a, "menu"), "Ads & Sponsors"); row[3] != "Ad removal is off" {
+		t.Errorf("menu row %v", row)
 	}
+	spot(t, a, "set", "ads") // on again: left are ads, self-promotion and the second copy
 	o := a.opts
 	a.shutdown()
 	for start := time.Now(); ; time.Sleep(10 * time.Millisecond) {
@@ -470,21 +460,17 @@ func TestAllowAdsThisTime(t *testing.T) {
 	done := make(chan struct{})
 	go func() { b.run(); close(done) }()
 	defer func() { b.shutdown(); <-done }()
-	if rm := b.removals(); !rm.all() || rm.Allowed {
-		t.Errorf("after a restart: %+v", rm)
-	}
-	if c := b.cleanSettings(); !c.Ads || !c.Sponsors || !c.SelfPromo || !c.Copy {
-		t.Errorf("the cleaner's after a restart: %+v", c)
+	if c := b.cleanSettings(); !c.Ads || c.Sponsors || !c.SelfPromo || !c.Copy {
+		t.Errorf("after a restart: %+v", c)
 	}
 }
 
-// An episode downloaded with ads allowed this time (the user's, 2026-11-29) is Ads Not Removed: listed
+// An episode downloaded with a removal turned off is Ads Not Removed: listed
 // on the phone page's On the Q2 filter and its Up Next filter, its What Was Cut sheet saying why, and
-// on the Q2's Ads & Sponsors, for a Remove Ads Again once every removal is on.
-func TestAllowedIsNotRemoved(t *testing.T) {
+// on the Q2's Ads & Sponsors, for a Remove Ads Again once it is on.
+func TestTurnedOffIsNotRemoved(t *testing.T) {
 	a, _, _ := startByHand(t)
 	call := phoneCall(t, a)
-	call("POST", "pc/settings", `{"allowAds":true}`)
 	if code, _ := call("POST", "pc/settings", `{"sponsors":false}`); code != 200 {
 		t.Fatal(code)
 	}
@@ -499,7 +485,7 @@ func TestAllowedIsNotRemoved(t *testing.T) {
 			t.Fatalf("Up Next not downloaded: %+v", a.lib.DL.Jobs())
 		}
 	}
-	why := "Ads not removed: allowed this time, sponsor reads and self-promotion left in"
+	why := "Ads not removed: turned off, sponsor reads and self-promotion left in"
 	card.Lock()
 	card.l.at = time.Time{} // the list read again, not the last 10 s's
 	card.Unlock()
@@ -625,7 +611,7 @@ func TestPhoneAccount(t *testing.T) {
 	if code, _ := call("POST", "pc/settings", `{"upNext":3,"youTubeKey":" K1 "}`); code != 200 {
 		t.Fatal(code)
 	}
-	_, s := call("GET", "pc/settings", "") // ad removal: on, as at every start (TestAllowAdsThisTime)
+	_, s := call("GET", "pc/settings", "") // ad removal: on unless turned off (TestRemovalSwitches)
 	if s["ads"] != true || s["upNext"] != 3.0 || s["youtube"] != true || s["youTubeKey"] != nil || !a.cleanSettings().Ads {
 		t.Errorf("settings %v", s)
 	}

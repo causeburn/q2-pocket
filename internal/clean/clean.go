@@ -51,7 +51,7 @@ type Settings struct {
 
 // Left is what the settings leave in, as a report keeps it (Report.Left): "ads", "sponsor reads",
 // "self-promotion" (with sponsor reads too), "second copy" (not compared); none with every removal
-// on. Only Allow Ads This Time turns one off (the user's, 2026-11-29).
+// on.
 func (s Settings) Left() []string {
 	var out []string
 	if !s.Ads {
@@ -91,7 +91,12 @@ type Cleaner struct {
 	Agent    string
 	PC       *pocketcasts.Client
 	Settings func() Settings
-	Free     func() int64                     // bytes of memory free for a check (-1 unknown); nil: no limit
+	// ForShow is the settings for a show by its key, its own choice over the user's; nil: no show has one
+	ForShow func(key string, s Settings) Settings
+	Free    func() int64 // bytes of memory free for a check (-1 unknown); nil: no limit
+	// Browsing is whether the Q2's page is in use: a check waits for it to close (up to browseWait),
+	// so its memory isn't taken while the user scrolls (the user's, 2026-12-21). nil: never waits.
+	Browsing func() bool
 	Log      func(format string, args ...any) // the debug log's lines; nil for none
 	YouTube  *youtube.Client                  // episodes' YouTube videos (FindVideo); nil for none
 
@@ -127,8 +132,8 @@ type Report struct {
 	// are seconds of the video. Shift is how many seconds longer the feed's copy runs (FromFeed).
 	Video string  `json:"video,omitempty"`
 	Shift float64 `json:"shift,omitempty"`
-	// Left: the removals turned off as it was checked (Settings.Left), the user having allowed ads
-	// this time. The app lists it as Ads Not Removed, why being what was let through (Allowed), for a
+	// Left: the removals turned off as it was checked (Settings.Left), the user's choice.
+	// The app lists it as Ads Not Removed, why being what was let through (Allowed), for a
 	// Remove Ads Again with every removal on (the user's, 2026-11-29).
 	Left []string `json:"left_in,omitempty"`
 }
@@ -151,6 +156,15 @@ const (
 	framesKept      = 40
 	notesFor        = 30 * time.Minute
 )
+
+// settings is the settings for an episode: its show's.
+func (c *Cleaner) settings(e Episode) Settings {
+	s := c.Settings()
+	if c.ForShow != nil {
+		s = c.ForShow(e.Key, s)
+	}
+	return s
+}
 
 func (c *Cleaner) logf(format string, args ...any) {
 	if c.Log != nil {
@@ -176,6 +190,9 @@ const (
 // memoryWait is how long a check waits for memory to be handed back (the app's other work waits
 // for it, Exclusive) before the episode goes on without one; tests shorten it.
 var memoryWait = 30 * time.Second
+
+// browseWait is the longest a check waits for the Q2's page to close; after it, it goes ahead.
+var browseWait = 10 * time.Minute
 
 // need is about the memory checking an episode of frames for ads takes, its peers' biggest file
 // (bytes) and the library's given.
@@ -211,10 +228,10 @@ func (c *Cleaner) path(kind, key, eid, ext string) string {
 func (c *Cleaner) Clean(ctx context.Context, part string, e Episode, note func(string)) (*Edit, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	set := c.Settings()
+	set := c.settings(e)
 	rep := &Report{Checked: time.Now(), Left: set.Left()}
 	c.keepNotes(ctx, e)
-	if !set.Ads && !set.Sponsors { // allowed this time: nothing to check it for
+	if !set.Ads && !set.Sponsors { // both turned off: nothing to check it for
 		c.save(e, rep)
 		c.uncutTranscript(ctx, e)
 		return nil, nil
@@ -226,6 +243,16 @@ func (c *Cleaner) Clean(ctx context.Context, part string, e Episode, note func(s
 	var libBytes int64
 	if fi, err := os.Stat(libPath); err == nil {
 		libBytes = fi.Size()
+	}
+	if c.Browsing != nil && set.Ads {
+		for start := time.Now(); c.Browsing() && time.Since(start) < browseWait; {
+			note("Waiting until you leave Pocket's screen to check for ads")
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(5 * time.Second):
+			}
+		}
 	}
 	done := Exclusive()
 	defer done()
@@ -786,7 +813,7 @@ func (r *Report) Slots() int {
 // episode's timeline leaves these out, and sponsor reads are timed on it.
 func (k Cut) stitched() bool { return k.Kind == "ad" || k.Kind == "slot" }
 
-// Allowed is what was let through, ads allowed this time (Left): "sponsor reads and self-promotion
+// Allowed is what was let through, removals turned off (Left): "sponsor reads and self-promotion
 // left in", "no second copy compared"; "" with every removal on. The app lists such an episode as Ads
 // Not Removed (the user's, 2026-11-29), this its reason.
 func (r *Report) Allowed() string {
@@ -821,7 +848,7 @@ func andList(s []string) string {
 }
 
 // Summary is the report in a few words, for an episode's row: "4 ads and 1 sponsor read cut (3
-// min)", "No ads found", or why it wasn't checked. What ads allowed this time let through isn't in
+// min)", "No ads found", or why it wasn't checked. What a removal turned off let through isn't in
 // it: that is the row's Ads Not Removed (Allowed).
 func (r *Report) Summary() string {
 	if r == nil {

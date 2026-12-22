@@ -51,6 +51,7 @@ type syncState struct {
 	Eps      map[string]*epSync `json:"episodes"`                 // by "<key>:<eid>"
 	Last     uint32             `json:"last,omitempty"`           // the ring's newest place, as last seen
 	Migrated bool               `json:"migrated"`                 // shows subscribed by their feed found in Pocket Casts
+	At       int64              `json:"synced_at,omitempty"`      // the last sync that worked, Unix time
 	All      bool               `json:"download_all,omitempty"`   // Download All: the rest of Up Next still to be asked for
 	Held     bool               `json:"downloads_held,omitempty"` // Stop After This One: Up Next isn't downloaded by itself
 	Scripts  map[string]bool    `json:"transcripts,omitempty"`    // episodes on the card whose transcript was looked for
@@ -84,9 +85,10 @@ type epSync struct {
 }
 
 type pcList struct {
-	at      time.Time
+	at      time.Time // when eps came
+	tried   time.Time // when it was last asked for
 	eps     []pocketcasts.Episode
-	err     error
+	err     error // the last try's
 	loading bool
 }
 
@@ -100,6 +102,7 @@ type syncer struct {
 	at       time.Time // the last sync that worked
 	err      string    // the last one's failure
 	failAt   time.Time // and when it failed
+	fails    int       // how many have failed in a row (wait)
 	busy     bool
 	subsAt   time.Time
 	statesAt time.Time
@@ -125,6 +128,9 @@ func newSyncer(a *app) *syncer {
 	if s.st.Eps == nil {
 		s.st.Eps = map[string]*epSync{}
 	}
+	if s.st.At > 0 {
+		s.at = time.Unix(s.st.At, 0)
+	}
 	return s
 }
 
@@ -148,7 +154,17 @@ func (s *syncer) kick() {
 	}
 }
 
-// status is when the last sync worked, why the last one failed, and whether one is under way.
+// kickSoon is kick for a page asked every 2 s: not while a sync runs, nor just after one failed.
+func (s *syncer) kickSoon() {
+	s.mu.Lock()
+	hold := s.busy || time.Since(s.failAt) < retryAfter
+	s.mu.Unlock()
+	if !hold && s.a.online() {
+		s.kick()
+	}
+}
+
+// status is when the last sync worked (over restarts), why the last one failed, and whether one is under way.
 func (s *syncer) status() (time.Time, string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -178,14 +194,18 @@ func (s *syncer) run(ctx context.Context) {
 	}
 }
 
+// signInAgain is a sync's failure that trying again won't mend.
+const signInAgain = "Sign in to Pocket Casts again"
+
 func (s *syncer) fail(err error) {
 	logf("sync failed: %v", err)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.failAt = time.Now()
+	s.fails++
 	switch {
 	case errors.Is(err, pocketcasts.ErrSignIn):
-		s.err = "Sign in to Pocket Casts again"
+		s.err = signInAgain
 	case err != nil:
 		s.err = "Couldn't reach Pocket Casts"
 	}
@@ -244,10 +264,11 @@ func (s *syncer) once(ctx context.Context) {
 	s.upnext, s.upAt = up, time.Now()
 	s.mu.Unlock()
 	starred, starredOK := s.starred(ctx)
-	s.save()
 	s.mu.Lock() // the account and the Q2 agree: synced (the app opens on it, menu)
-	s.at, s.err = time.Now(), ""
+	s.at, s.err, s.fails = time.Now(), "", 0
+	s.st.At = s.at.Unix()
 	s.mu.Unlock()
+	s.save()
 	logf("synced: %d in Up Next, %d in progress", len(up), len(inprog))
 	looked := s.download(ctx, up)
 	if starredOK {
@@ -1045,14 +1066,38 @@ func (s *syncer) setList(name string, eps []pocketcasts.Episode, err error) {
 		l = &pcList{}
 		s.lists[name] = l
 	}
-	l.loading = false
-	if err == nil || l.eps == nil {
-		l.eps, l.err, l.at = eps, err, time.Now()
+	l.loading, l.err, l.tried = false, err, time.Now()
+	if err == nil {
+		l.eps, l.at = eps, l.tried
+	}
+}
+
+// listAt is when a list, as list gives it, came.
+func (s *syncer) listAt(name string) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if l := s.lists[name]; l != nil {
+		return l.at
+	}
+	return time.Time{}
+}
+
+// retryLists lets the lists that failed be asked for again now.
+func (s *syncer) retryLists() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, l := range s.lists {
+		if l.err != nil {
+			l.tried = time.Time{}
+		}
+	}
+	if s.files != nil && s.files.err != nil {
+		s.files.tried = time.Time{}
 	}
 }
 
 // list is one of the account's lists ("inprog", "new", "starred", "history"), fetched again in the
-// background when older than listFor; loading while it is.
+// background when older than listFor, or retryAfter after it failed; loading while it is.
 func (s *syncer) list(name string) ([]pocketcasts.Episode, error, bool) {
 	s.mu.Lock()
 	l := s.lists[name]
@@ -1060,8 +1105,11 @@ func (s *syncer) list(name string) ([]pocketcasts.Episode, error, bool) {
 		l = &pcList{}
 		s.lists[name] = l
 	}
-	fresh := !l.at.IsZero() && time.Since(l.at) < listFor
-	if !fresh && !l.loading && s.a.pc.SignedIn() {
+	due := l.at.IsZero() || time.Since(l.at) >= listFor
+	if l.err != nil {
+		due = time.Since(l.tried) >= retryAfter
+	}
+	if due && !l.loading && s.a.pc.SignedIn() && s.a.online() {
 		l.loading = true
 		go func() {
 			ctx, cancel := context.WithTimeout(s.a.ctx, 60*time.Second)
@@ -1101,7 +1149,7 @@ func (s *syncer) forget() {
 // signedOut forgets everything of the account but what is on the card.
 func (s *syncer) signedOut() {
 	s.mu.Lock()
-	s.lists, s.upnext, s.err, s.at = map[string]*pcList{}, nil, "", time.Time{}
+	s.lists, s.upnext, s.err, s.at, s.st.At = map[string]*pcList{}, nil, "", time.Time{}, 0
 	s.st.Eps, s.st.Migrated = map[string]*epSync{}, false
 	s.st.Order, s.st.Seen, s.st.Finished, s.st.Playing = nil, nil, nil, "" // the Q2's Up Next was the account's
 	s.stars, s.starsOut = "", false
@@ -1112,7 +1160,8 @@ func (s *syncer) signedOut() {
 
 // fileList is the account's uploaded files.
 type fileList struct {
-	at      time.Time
+	at      time.Time // when files came
+	tried   time.Time // when they were last asked for
 	files   []pocketcasts.File
 	err     error
 	loading bool
@@ -1126,14 +1175,24 @@ func (s *syncer) uploaded() ([]pocketcasts.File, error, bool) {
 		s.files = &fileList{}
 	}
 	f := s.files
-	if (f.at.IsZero() || time.Since(f.at) > listFor) && !f.loading && s.a.pc.SignedIn() {
+	due := f.at.IsZero() || time.Since(f.at) > listFor
+	if f.err != nil {
+		due = time.Since(f.tried) >= retryAfter
+		if errors.Is(f.err, pocketcasts.ErrPlus) {
+			due = time.Since(f.tried) >= listFor
+		}
+	}
+	if due && !f.loading && s.a.pc.SignedIn() && s.a.online() {
 		f.loading = true
 		go func() {
 			ctx, cancel := context.WithTimeout(s.a.ctx, 60*time.Second)
 			defer cancel()
 			files, err := s.a.pc.Files(ctx)
 			s.mu.Lock()
-			f.files, f.err, f.at, f.loading = files, err, time.Now(), false
+			f.err, f.tried, f.loading = err, time.Now(), false
+			if err == nil {
+				f.files, f.at = files, f.tried
+			}
 			s.mu.Unlock()
 		}()
 	}
@@ -1144,7 +1203,7 @@ func (s *syncer) uploaded() ([]pocketcasts.File, error, bool) {
 func (s *syncer) dropFiles() {
 	s.mu.Lock()
 	if s.files != nil && !s.files.loading {
-		s.files.at = time.Time{}
+		s.files.at, s.files.err = time.Time{}, nil
 	}
 	s.mu.Unlock()
 }
@@ -1152,13 +1211,17 @@ func (s *syncer) dropFiles() {
 // roundMin is seconds as whole minutes, for a row.
 func roundMin(sec float64) int { return int(math.Round(sec / 60)) }
 
-// wait is how long until the next sync: soonAfter when one left work over, else syncEvery.
+// wait is how long until the next sync: soonAfter when one left work over; after a failure 30 s, a
+// minute, then two, as long as they fail (a session to sign in again: no sooner); else syncEvery.
 func (s *syncer) wait() time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.soon {
 		s.soon = false
 		return soonAfter
+	}
+	if s.fails > 0 && s.err != signInAgain {
+		return 30 * time.Second << min(s.fails-1, 2)
 	}
 	return syncEvery
 }

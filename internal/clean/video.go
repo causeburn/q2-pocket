@@ -193,7 +193,7 @@ func sameEpisode(e Episode, v *youtube.Video, page bool) (bool, string) {
 // Ads Not Removed, or, with Settings.YouTubeFallback, the feed's copy comes instead.
 func (c *Cleaner) planVideo(ctx context.Context, e Episode, vc *VideoCopy) bool {
 	v := vc.Video
-	set := c.Settings()
+	set := c.settings(e)
 	var segs []sponsor.Segment
 	checked := false
 	cats := []string{sponsor.CatSponsor}
@@ -284,7 +284,7 @@ func (c *Cleaner) planVideo(ctx context.Context, e Episode, vc *VideoCopy) bool 
 			vc.Left = append(vc.Left, l)
 		}
 	}
-	if !set.Sponsors { // sponsor reads allowed this time: left in, nothing wanting a check
+	if !set.Sponsors { // sponsor reads' removal turned off: left in, nothing wanting a check
 		vc.Cuts = nil
 		return true
 	}

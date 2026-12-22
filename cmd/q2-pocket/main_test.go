@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"q2-pocket/internal/directory"
+	"q2-pocket/internal/library"
 	"q2-pocket/internal/q2spot"
 )
 
@@ -52,6 +54,8 @@ func host(t *testing.T) *httptest.Server {
 }
 
 func startApp(t *testing.T) (*app, string) {
+	library.Pace = 0
+	browseFor = 0 // downloads checked for ads with the page open, as the tests ask for them
 	card := t.TempDir()
 	socks, err := os.MkdirTemp("/tmp", "q2p") // a Unix socket's path is short on macOS
 	if err != nil {
@@ -526,5 +530,128 @@ func TestSleepTimerNeedsFirmware(t *testing.T) {
 				t.Fatalf("caps %q: Sleep Timer offered", caps)
 			}
 		}
+	}
+}
+
+// TestShowsPaged: more shows than a reply holds come in pages, every one reachable, and a list that
+// long isn't asked again every 2 s (the wheel over it froze the Q2).
+func TestShowsPaged(t *testing.T) {
+	srv := host(t)
+	a, _ := startApp(t)
+	const n = 120
+	for i := 0; i < n; i++ {
+		if _, err := a.lib.Subscribe(context.Background(), fmt.Sprintf("%s/feed.xml?n=%d", srv.URL, i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := 0
+	cur := ""
+	for page := 0; ; page++ {
+		var r answer
+		if cur == "" {
+			r = spot(t, a, "shows")
+		} else {
+			r = spot(t, a, "shows", cur)
+		}
+		seen += len(r.rows)
+		if r.cursor == "" {
+			if r.message != "" {
+				t.Fatalf("last page's message %q", r.message)
+			}
+			break
+		}
+		if r.message != "pages" {
+			t.Fatalf("page %d: message %q, cursor %q", page, r.message, r.cursor)
+		}
+		cur = r.cursor
+		if page > 5 {
+			t.Fatal("no end")
+		}
+	}
+	if seen != n+1 { // and A to Z, first
+		t.Fatalf("%d of %d shows", seen-1, n)
+	}
+
+	os.WriteFile(q2.CapsFile, []byte("playlist progress\n"), 0o644) // older firmware: More…
+	if r := spot(t, a, "shows"); len(r.rows) != q2spot.MaxRows || r.cursor != "50" || r.message != "" {
+		t.Fatalf("%d rows, cursor %q, message %q", len(r.rows), r.cursor, r.message)
+	}
+}
+
+// TestEpisodesPerShow: the setting goes 500, 100, 50, 10, 3, 1 and round; a show then keeps its newest
+// that many, plus an older one on the card, through a fresh read of its feed too.
+func TestEpisodesPerShow(t *testing.T) {
+	srv := host(t)
+	a, _ := startApp(t)
+	si, err := a.lib.Subscribe(context.Background(), srv.URL+"/feed.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := spot(t, a, "show", si.Key, "40").rows[4] // Episode 1, the oldest
+	if old[2] != "Episode 1" || spot(t, a, "get", old[4]).message != "Downloading" {
+		t.Fatalf("%q", old)
+	}
+	until(t, "the download", func() answer { return spot(t, a, "downloaded") },
+		func(r answer) bool { return len(r.rows) == 1 && r.rows[0][0] == "local" })
+
+	row := func() [6]string {
+		return findRow(t, spot(t, a, "adfree"), "Episodes Per Show: "+strconv.Itoa(a.settings().keepCount()))
+	}
+	if r := row(); r[1] != "set" || r[4] != "keep" || a.settings().keepCount() != 500 {
+		t.Fatalf("%q", r)
+	}
+	var seen []string
+	for range keepChoices {
+		seen = append(seen, spot(t, a, "set", "keep").message)
+	}
+	if strings.Join(seen, "|") != "Episodes per show: 100|Episodes per show: 50|Episodes per show: 10|Episodes per show: 3|Episodes per show: 1|Episodes per show: 500" {
+		t.Fatalf("%q", seen)
+	}
+	// Round to 500 again: a fresh read of the feed brings back what the counts on the way let go.
+	if err := a.lib.Refresh(context.Background(), si.Key); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(spot(t, a, "show", si.Key, "40").rows); n != 5 {
+		t.Fatalf("back to 500: %d past 40", n)
+	}
+	for a.settings().keepCount() != 3 {
+		spot(t, a, "set", "keep")
+	}
+	shown := func() []string { // the show's episodes, past Show Options
+		return titles(spot(t, a, "show", si.Key))[1:]
+	}
+	until(t, "the trim", func() answer { return spot(t, a, "show", si.Key) },
+		func(r answer) bool { return len(r.rows) == 5 })
+	if got := strings.Join(shown(), "|"); got != "Episode 45|Episode 44|Episode 43|Episode 1" {
+		t.Fatalf("kept %q", got)
+	}
+	if err := a.lib.Refresh(context.Background(), si.Key); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(shown(), "|"); got != "Episode 45|Episode 44|Episode 43|Episode 1" {
+		t.Fatalf("after a refresh %q", got)
+	}
+	if d := spot(t, a, "downloaded"); len(d.rows) != 1 || d.rows[0][2] != "Episode 1" {
+		t.Fatalf("downloaded %q", titles(d))
+	}
+	b, _ := os.ReadFile(filepath.Join(a.opts.dir, "config.json"))
+	if !strings.Contains(string(b), `"episodes_per_show": 3`) {
+		t.Fatalf("%s", b)
+	}
+}
+
+// TestBrowsingHoldsAdChecks: the Q2's page asked for anything in the last minute counts as open,
+// which an ad check waits for.
+func TestBrowsingHoldsAdChecks(t *testing.T) {
+	a, _ := startApp(t)
+	defer func() { browseFor = 0 }()
+	browseFor = time.Minute
+	spot(t, a, "menu")
+	if !a.browsing() {
+		t.Fatal("not browsing just after the menu")
+	}
+	browseFor = 0
+	if a.browsing() {
+		t.Fatal("browsing with no window")
 	}
 }

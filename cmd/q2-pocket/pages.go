@@ -106,8 +106,16 @@ func (a *app) upNextPage(off int) q2spot.Reply {
 		return q2spot.Reply{Rows: a.signInRows()}
 	}
 	up, at := a.sy.upNext()
+	_, syncErr, _ := a.sy.status()
+	if syncErr == signInAgain && at.IsZero() {
+		return q2spot.Fail(q2spot.Login, signInAgain+" on the phone page")
+	}
+	bad := syncErr != "" || !a.online()
 	if at.IsZero() {
-		a.sy.kick()
+		a.sy.kickSoon()
+		if bad {
+			return a.offlinePage(a.lastSynced())
+		}
 		return live([]q2spot.Row{info("Loading…", "Asking Pocket Casts")}, "", true)
 	}
 	if len(up) == 0 {
@@ -129,6 +137,9 @@ func (a *app) upNextPage(off int) q2spot.Reply {
 	}
 	if off == 0 && a.settings().UpNext >= 0 { // all of it kept downloaded anyway: no buttons
 		rows = append([]q2spot.Row{a.allRow(eps, ""), a.nextRow("")}, rows...)
+	}
+	if bad && off == 0 {
+		rows = append([]q2spot.Row{a.staleRow(at, syncErr == signInAgain)}, rows...)
 	}
 	return live(rows, next, a.anyMoving(eps) || a.sy.allPending())
 }
@@ -281,9 +292,14 @@ func (a *app) listPage(name string, off int) q2spot.Reply {
 		return q2spot.Reply{Rows: a.signInRows()}
 	}
 	eps, err, loading := a.sy.list(name)
+	signIn := errors.Is(err, pocketcasts.ErrSignIn)
+	if signIn && eps == nil {
+		return q2spot.Fail(q2spot.Login, a.why(err))
+	}
+	bad := err != nil || !a.online()
 	if eps == nil {
-		if err != nil && !loading {
-			return q2spot.Fail(q2spot.Offline, say(err))
+		if bad {
+			return a.offlinePage(a.lastSynced())
 		}
 		return live([]q2spot.Row{info("Loading…", "Asking Pocket Casts")}, "", true)
 	}
@@ -305,6 +321,9 @@ func (a *app) listPage(name string, off int) q2spot.Reply {
 			rows = append([]q2spot.Row{a.allRow(eps, name), a.nextRow(name)}, rows...)
 		}
 		starring = a.sy.starAllPending() || a.sy.starNextPending() > 0
+	}
+	if bad && off == 0 {
+		rows = append([]q2spot.Row{a.staleRow(a.sy.listAt(name), signIn)}, rows...)
 	}
 	return live(rows, next, loading || starring || a.anyMoving(eps))
 }
@@ -410,7 +429,7 @@ func (a *app) upNextPut(id, where string) q2spot.Reply {
 	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
 	defer cancel()
 	if err := a.pc.UpNextAdd(ctx, where, e); err != nil {
-		return q2spot.Fail(q2spot.Offline, say(err))
+		return q2spot.Fail(q2spot.Offline, a.why(err))
 	}
 	a.sy.placed(e, where, a.sy.playingUUID()) // in the Q2's Up Next now, where asked
 	a.sy.save()
@@ -428,7 +447,7 @@ func (a *app) upNextRemove(id string) q2spot.Reply {
 	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
 	defer cancel()
 	if err := a.pc.UpNextRemove(ctx, uuid); err != nil {
-		return q2spot.Fail(q2spot.Offline, say(err))
+		return q2spot.Fail(q2spot.Offline, a.why(err))
 	}
 	a.sy.unplaced(uuid)
 	a.sy.save()
@@ -460,23 +479,25 @@ func (a *app) dlist(name string) q2spot.Reply {
 	a.pending.Lock()
 	c, ok := a.lists[name]
 	a.pending.Unlock()
-	if !ok || time.Since(c.at) > 30*time.Minute {
-		ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
-		pods, err := a.pc.List(ctx, name)
-		cancel()
-		if err != nil {
-			return q2spot.Fail(q2spot.Offline, "Can't reach Pocket Casts: check the Wi-Fi")
-		}
-		c = cached{time.Now(), pods}
-		a.pending.Lock()
-		if a.lists == nil {
-			a.lists = map[string]cached{}
-		}
-		a.lists[name] = c
-		a.pending.Unlock()
-	}
 	var rows []q2spot.Row
-	for _, p := range c.pods[:min(len(c.pods), q2spot.MaxRows)] {
+	if !ok || time.Since(c.at) > 30*time.Minute {
+		pods, err := a.discovered("dlist:"+name, func(ctx context.Context) ([]pocketcasts.Podcast, error) { return a.pc.List(ctx, name) })
+		switch {
+		case err == nil:
+			c = cached{time.Now(), pods}
+			a.pending.Lock()
+			if a.lists == nil {
+				a.lists = map[string]cached{}
+			}
+			a.lists[name] = c
+			a.pending.Unlock()
+		case !ok:
+			return a.offlinePage("")
+		default: // the older copy
+			rows = append(rows, a.staleRow(c.at, false))
+		}
+	}
+	for _, p := range c.pods[:min(len(c.pods), q2spot.MaxRows-len(rows))] {
 		sub := p.Author
 		if si, ok := a.lib.ByPC(p.UUID); ok && !si.Hidden {
 			sub = join("Subscribed", p.Author)
@@ -487,17 +508,36 @@ func (a *app) dlist(name string) q2spot.Reply {
 	return q2spot.Reply{Rows: rows}
 }
 
+// discovered asks Pocket Casts for something of Discover's, at most once in retryAfter while it fails:
+// its page is asked for again every 2 s then.
+func (a *app) discovered(what string, ask func(context.Context) ([]pocketcasts.Podcast, error)) ([]pocketcasts.Podcast, error) {
+	if !a.online() || a.failedLately(what) {
+		return nil, errors.New("not asked")
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
+	defer cancel()
+	pods, err := ask(ctx)
+	if err != nil {
+		a.noteFailed(what)
+	}
+	return pods, err
+}
+
 // dshow is a Discover show: its episodes and Subscribe, from Pocket Casts' copy; once subscribed,
 // its own page.
 func (a *app) dshow(uuid string, off int) q2spot.Reply {
 	if si, ok := a.lib.ByPC(uuid); ok && !si.Hidden {
 		return a.show(si.Key, off)
 	}
+	if !a.online() || a.failedLately("dshow:"+uuid) {
+		return a.offlinePage("")
+	}
 	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
 	sh, _, _, err := a.pc.Full(ctx, uuid, "")
 	cancel()
 	if err != nil {
-		return q2spot.Fail(q2spot.Offline, "Can't reach Pocket Casts: check the Wi-Fi")
+		a.noteFailed("dshow:" + uuid)
+		return a.offlinePage("")
 	}
 	rows := []q2spot.Row{act("dsub", uuid, "Subscribe", join(plural(len(sh.Episodes), "episode"), sh.Author))}
 	for i, e := range sh.Episodes {
@@ -528,7 +568,7 @@ func (a *app) dsub(uuid string) q2spot.Reply {
 		return q2spot.Reply{Message: "Subscribed to " + si.Title}
 	}
 	if err := a.pc.Subscribe(ctx, uuid); err != nil {
-		return q2spot.Fail(q2spot.Offline, say(err))
+		return q2spot.Fail(q2spot.Offline, a.why(err))
 	}
 	sh, _, _, _ := a.pc.Full(ctx, uuid, "")
 	title := ""
@@ -604,33 +644,31 @@ func (a *app) adfreePage() q2spot.Reply {
 	case s.UpNext > 0:
 		upn = fmt.Sprintf("The First %d", s.UpNext)
 	}
-	rm := a.removals()
-	// shown, not switches: only the phone page's Allow Ads This Time turns one off, until Pocket stops
-	removal := func(on bool, name, sub string) q2spot.Row {
-		if on {
-			return info(name+": On", sub)
-		}
-		return info(name+": Off This Time", "Allowed on the phone page: back on once Pocket is turned off and on")
+	selfSub, copySub := "A show's plugs for itself, where SponsorBlock has them", "Downloads one when the host would send other ads"
+	if !s.Sponsors {
+		selfSub = "Works only with Remove Sponsor Reads on"
 	}
-	var rows []q2spot.Row
-	if !rm.all() {
-		rows = append(rows, info("Ads Allowed This Time", "Every removal is back on once Pocket is turned off and on"))
+	if !s.Ads {
+		copySub = "Works only with Remove Ads on"
 	}
-	rows = append(rows,
-		removal(rm.Ads, "Remove Ads", "The ads a podcast's host puts in as it serves it"),
-		removal(rm.Sponsors, "Remove Sponsor Reads", "From SponsorBlock, transcripts, chapters and show notes"),
-		removal(rm.SelfPromo, "Remove Self-Promotion", "A show's plugs for itself, where SponsorBlock has them"),
-		removal(rm.Copy, "Compare with a Second Copy", "Downloads one when the host would send other ads"),
+	rows := []q2spot.Row{
+		act("set", "ads", "Remove Ads: "+onOff(s.Ads), "The ads a podcast's host puts in as it serves it"),
+		act("set", "sponsors", "Remove Sponsor Reads: "+onOff(s.Sponsors), "From SponsorBlock, transcripts, chapters and show notes"),
+		act("set", "selfpromo", "Remove Self-Promotion: "+onOff(s.SelfPromo), selfSub),
+		act("set", "copy", "Compare with a Second Copy: "+onOff(s.Copy), copySub),
 		info("SponsorBlock", sb),
 		info("So Far", join(plural(ads, "ad")+" and "+plural(sp, "sponsor read")+" cut", length(int(sec)), "from "+plural(eps, "episode"))),
-		info("Ads Learned", fmt.Sprintf("%d, recognised wherever they play again", known)))
+		info("Ads Learned", fmt.Sprintf("%d, recognised wherever they play again", known)),
+	}
 	if not, _ := a.notRemovedEps(); len(not) > 0 {
 		rows = append(rows, list("notremoved", "", "Ads Not Removed: "+plural(len(not), "Episode"),
-			"On the Q2 with their ads: too little memory, Pocket crashed checking them, or ads allowed"))
+			"On the Q2 with their ads: too little memory, Pocket crashed checking them, or removal turned off"))
 	} else {
-		rows = append(rows, info("Ads Not Removed: None", "Every episode on the Q2 was checked for ads"))
+		rows = append(rows, info("Ads Not Removed: None", a.allChecked()))
 	}
 	rows = append(rows, list("readd", "", "Remove Ads Again", "Download an episode again and check it for ads anew"))
+	rows = append(rows, act("set", "keep", "Episodes Per Show: "+strconv.Itoa(s.keepCount()),
+		"Newest kept in memory for each show; fewer leaves the Q2 more memory"))
 	if a.pc.SignedIn() {
 		rows = append(rows, act("set", "upnext", "Download Up Next: "+upn, "Kept downloaded, in order; Download All on Up Next gets the rest"),
 			act("set", "nextn", "Download Next: "+plural(s.nextCount(), "Episode"), "How many Download Next on Up Next asks for"),
@@ -676,7 +714,7 @@ func (a *app) readdPage(off int) q2spot.Reply {
 func (a *app) notRemovedPage(off int) q2spot.Reply {
 	eps, why := a.notRemovedEps()
 	if len(eps) == 0 {
-		return q2spot.Reply{Rows: []q2spot.Row{info("None", "Every episode on the Q2 was checked for ads")}}
+		return q2spot.Reply{Rows: []q2spot.Row{info("None", a.allChecked())}}
 	}
 	var rows []q2spot.Row
 	if off == 0 {
@@ -701,6 +739,16 @@ func (a *app) notRemovedPage(off int) q2spot.Reply {
 		next = strconv.Itoa(end)
 	}
 	return live(rows, next, moving)
+}
+
+// allChecked is Ads Not Removed's line with nothing in it.
+func (a *app) allChecked() string {
+	for _, s := range a.lib.AdsChoices() {
+		if s == library.AdsOff {
+			return "Shows with Ad Removal Always Off aren't listed"
+		}
+	}
+	return "Every episode on the Q2 was checked for ads"
 }
 
 // redoAllPress is Ads Not Removed's first row: the second press fetches every one again (redoAll).
@@ -742,8 +790,18 @@ func (a *app) setOption(name string) q2spot.Reply {
 	msg := ""
 	err := a.change(func(s *settings) {
 		switch name {
-		case "ads", "sponsors", "selfpromo", "copy": // an older page's row: only Allow Ads This Time turns one off
-			msg = "Ad removal stays on: Allow Ads This Time on the phone page"
+		case "ads":
+			s.Ads = !s.Ads
+			msg = "Remove ads: " + onOff(s.Ads)
+		case "sponsors":
+			s.Sponsors = !s.Sponsors
+			msg = "Remove sponsor reads: " + onOff(s.Sponsors)
+		case "selfpromo":
+			s.SelfPromo = !s.SelfPromo
+			msg = "Remove self-promotion: " + onOff(s.SelfPromo)
+		case "copy":
+			s.Copy = !s.Copy
+			msg = "Second copy compared: " + onOff(s.Copy)
 		case "nextn":
 			cur, next := s.nextCount(), nextChoices[0]
 			for i, c := range nextChoices {
@@ -753,6 +811,15 @@ func (a *app) setOption(name string) q2spot.Reply {
 			}
 			s.NextCount = next
 			msg = "Download Next: " + plural(next, "episode")
+		case "keep":
+			cur, next := s.keepCount(), keepChoices[0]
+			for i, c := range keepChoices {
+				if c == cur && i+1 < len(keepChoices) {
+					next = keepChoices[i+1]
+				}
+			}
+			s.EpisodesKept = next
+			msg = "Episodes per show: " + strconv.Itoa(next)
 		case "deleteplayed":
 			s.DeletePlayed = !s.DeletePlayed
 			msg = "Delete played: " + onOff(s.DeletePlayed)
@@ -786,6 +853,9 @@ func (a *app) setOption(name string) q2spot.Reply {
 	if name == "upnext" || name == "twoway" {
 		a.sy.kick()
 	}
+	if name == "keep" {
+		go a.lib.SetKeep(a.settings().keepCount())
+	}
 	if msg == "" {
 		return q2spot.Fail(q2spot.Bad, "No such setting")
 	}
@@ -794,15 +864,17 @@ func (a *app) setOption(name string) q2spot.Reply {
 
 // syncRow is the menu's Sync Now: when the last sync worked, or why it didn't.
 func (a *app) syncRow() q2spot.Row {
-	at, err, busy := a.sy.status()
-	sub := "Synced " + ago(at)
+	_, err, busy := a.sy.status()
+	sub := a.lastSynced()
 	switch {
+	case err == signInAgain:
+		sub = err
+	case !a.online():
+		sub = join("No Wi-Fi", sub, "Syncs once it's back")
 	case busy:
 		sub = "Syncing…"
 	case err != "":
-		sub = err
-	case at.IsZero():
-		sub = "Not synced yet"
+		sub = join(a.trouble(), sub, "Trying again soon")
 	}
 	return act("sync", "", "Sync Now", sub)
 }
@@ -816,8 +888,10 @@ func (a *app) filesPage() q2spot.Reply {
 	switch {
 	case errors.Is(err, pocketcasts.ErrPlus):
 		return q2spot.Reply{Rows: []q2spot.Row{info("Files need Pocket Casts Plus", "Uploaded files are a Plus feature")}}
-	case files == nil && err != nil && !loading:
-		return q2spot.Fail(q2spot.Offline, say(err))
+	case files == nil && errors.Is(err, pocketcasts.ErrSignIn):
+		return q2spot.Fail(q2spot.Login, a.why(err))
+	case files == nil && (err != nil || !a.online()):
+		return a.offlinePage("")
 	case files == nil:
 		return live([]q2spot.Row{info("Loading…", "Asking Pocket Casts")}, "", true)
 	case len(files) == 0:

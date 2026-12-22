@@ -155,6 +155,7 @@ func openWith(t *testing.T, dir string, crashed bool) *Library { return openAs(t
 
 // openAs is openWith as version of the app.
 func openAs(t *testing.T, dir string, crashed bool, version string) *Library {
+	Pace = 0
 	l, err := Open(Options{Dir: filepath.Join(dir, ".podcasts"), Root: filepath.Join(dir, "Podcasts"),
 		Client: &http.Client{Timeout: 5 * time.Second}, Fetch: &http.Client{}, Agent: "test", Ready: func() bool { return true },
 		Crashed: crashed, Version: version})
@@ -995,5 +996,35 @@ func TestFallbacks(t *testing.T) {
 	}
 	if !gone(refused{404}) || !gone(errors.New(`Get "x": dial tcp: lookup h: no such host`)) || gone(errors.New("i/o timeout")) {
 		t.Error("gone")
+	}
+}
+
+// TestRefreshAllPaced: in the background, one show at a time with Pace between them; asked for
+// by the user (stale 0), without the pause.
+func TestRefreshAllPaced(t *testing.T) {
+	f, dir := newFake(t), t.TempDir()
+	l := open(t, dir)
+	var outs []feed.Outline
+	for i := 0; i < 3; i++ {
+		outs = append(outs, feed.Outline{Title: fmt.Sprint("S", i), URL: fmt.Sprintf("%s/feed.xml?n=%d", f.URL, i)})
+	}
+	if l.Import(outs) != 3 {
+		t.Fatal("import")
+	}
+	defer func() { Pace = 0 }()
+	Pace = 100 * time.Millisecond
+	start := time.Now()
+	if l.RefreshAll(context.Background(), time.Hour) != 3 {
+		t.Fatal("refresh all")
+	}
+	if d := time.Since(start); d < 300*time.Millisecond {
+		t.Fatalf("3 shows in %v: not paced", d)
+	}
+	start = time.Now()
+	if l.RefreshAll(context.Background(), 0) != 3 {
+		t.Fatal("refresh all, asked")
+	}
+	if d := time.Since(start); d >= 300*time.Millisecond {
+		t.Fatalf("asked for, %v: paced", d)
 	}
 }

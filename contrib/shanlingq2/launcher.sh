@@ -6,9 +6,10 @@
 # and playback comes first. The loop restarts it after a failure, waiting 5 s and doubling to a
 # minute; an exit of 0 (turned off from the Q2, or idle) ends it. Q2 Pod stops it with a TERM to the
 # loop's pid in /tmp/q2-pocket; a download under way is kept and resumed next time. An app still
-# there 15 s after its TERM (frozen) is killed, so Stop always stops it. While the debug log is kept
-# (q2-pocket.log at the card's root, debuglog.go), the launcher notes its starts, restarts and a
-# failed copy there, and the app's stderr (a crash's message) and exit codes go to
+# there 15 s after its TERM (frozen) is killed, so Stop always stops it. The app, not this loop, is
+# the first thing the kernel ends when the Q2 runs out of memory (oom_score_adj). While the debug log
+# is kept (q2-pocket.log at the card's root, debuglog.go), the launcher notes its starts, restarts and
+# a failed copy there, and the app's stderr (a crash's message) and exit codes go to
 # /tmp/q2-pocket.err, which the app's next start copies into the log.
 pid=/tmp/q2-pocket
 note() { echo "$(date '+%Y-%m-%d %H:%M:%S') launcher: $*" >> "$dir/../q2-pocket.log"; }
@@ -41,7 +42,11 @@ dir=$2
     trap stop TERM INT
     delay=5
     while :; do
-        nice -n 10 /tmp/q2-pocket.bin -dir "$dir" 2>>/tmp/q2-pocket.err & # downloads: playback first
+        # out of memory, the kernel ends the app (137: started again below), not the player
+        (
+            { echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null
+            exec nice -n 10 /tmp/q2-pocket.bin -dir "$dir" 2>>/tmp/q2-pocket.err # downloads: playback first
+        ) &
         child=$!
         wait $child
         code=$?
