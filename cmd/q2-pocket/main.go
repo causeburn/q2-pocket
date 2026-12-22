@@ -32,7 +32,7 @@ import (
 	"q2-pocket/internal/youtube"
 )
 
-const version = "q2-v1.20.1"
+const version = "q2-v1.20.2"
 
 // userAgent is the app's name to the hosts it fetches from: hosts count listens by it.
 var userAgent = "Q2Pocket/" + version[len("q2-v"):] + " (Shanling Q2; Q2 Pod card app)"
@@ -220,6 +220,7 @@ func start(o options) (*app, error) {
 		return nil, err
 	}
 	importCard(lib, o.card)
+	go lib.SetKeep(set.keepCount()) // older episodes let go, as Episodes Per Show has it
 	ctx, cancel := context.WithCancel(context.Background())
 	// Turned on counts as used: the Q2 stays awake while the phone scans the code.
 	a = &app{opts: o, lib: lib, pc: pc, set: set, rm: allRemovals(), state: &q2.State{Path: o.statusFile}, ctx: ctx, cancel: cancel,

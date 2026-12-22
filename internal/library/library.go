@@ -37,7 +37,7 @@ import (
 )
 
 const (
-	MaxEpisodes = 500      // kept a show, newest first; older ones the feed still lists are dropped
+	MaxEpisodes = 500      // kept a show at most, newest first; older ones the feed still lists are dropped
 	MaxFeed     = 32 << 20 // bytes of a feed read; a longer one keeps the episodes read by then
 	autoMax     = 3        // new episodes one refresh downloads by itself
 )
@@ -782,8 +782,8 @@ func (l *Library) Subscribe(ctx context.Context, raw string) (ShowInfo, error) {
 
 func cacheOf(f *feed.Feed, etag, modified string) *cache {
 	eps := f.Episodes
-	if len(eps) > MaxEpisodes {
-		eps = append([]feed.Episode(nil), eps[:MaxEpisodes]...) // the rest let go
+	if n := keepCount(); len(eps) > n {
+		eps = append([]feed.Episode(nil), eps[:n]...) // the rest let go
 	}
 	return &cache{Title: f.Title, Author: f.Author, Image: f.Image, Episodes: eps,
 		ETag: etag, Modified: modified, Checked: time.Now()}
@@ -883,7 +883,7 @@ func (l *Library) SetAuto(key string, on bool) error {
 }
 
 // Refresh fetches a show's feed again (conditionally), keeping episodes the feed no longer lists
-// up to MaxEpisodes, and queues new episodes when the show downloads them by itself. A refresh
+// up to the Episodes Per Show count (SetKeep), and those on the card, and queues new episodes when the show downloads them by itself. A refresh
 // already under way is left to finish.
 func (l *Library) Refresh(ctx context.Context, key string) error { return l.refresh(ctx, key, false) }
 
@@ -901,7 +901,7 @@ func (l *Library) refresh(ctx context.Context, key string, full bool) error {
 		return nil
 	}
 	s.busy = true
-	u, prev := s.URL, s.c
+	u, prev, folder := s.URL, s.c, s.Folder
 	etag, modified := "", ""
 	if prev != nil && len(prev.Episodes) > 0 && !full {
 		etag, modified = prev.ETag, prev.Modified
@@ -917,6 +917,7 @@ func (l *Library) refresh(ctx context.Context, key string, full bool) error {
 		r, err = l.fetch(ctx, u, etag, modified, prev == nil)
 	}
 	done()
+	on := l.onCard(folder) // outside l.mu: a downloaded episode stays, whatever its age (keepOnCard)
 
 	l.mu.Lock()
 	s.busy = false
@@ -957,10 +958,12 @@ func (l *Library) refresh(ctx context.Context, key string, full bool) error {
 				}
 			}
 			for _, e := range prev.Episodes { // ones the feed has dropped, kept (those added from the account always)
-				if !seen[e.GUID] && (len(nc.Episodes) < MaxEpisodes || e.Extra) {
+				if !seen[e.GUID] && (len(nc.Episodes) < keepCount() || e.Extra) {
 					nc.Episodes = append(nc.Episodes, e)
 				}
 			}
+		}
+		if keepOnCard(nc, s.names, on, r.Feed.Episodes, prev) || prev != nil {
 			sort.SliceStable(nc.Episodes, func(i, j int) bool { return nc.Episodes[i].Date.After(nc.Episodes[j].Date) })
 		}
 		c = nc
@@ -1109,4 +1112,92 @@ func (l *Library) DeleteAll(key string) (int, int64, error) {
 		os.Remove(filepath.Dir(eps[0].Path))
 	}
 	return n, size, nil
+}
+
+// keep is how many episodes a show keeps, newest first (the Episodes Per Show setting, the user's,
+// 2026-12-21): every show's are in memory while Pocket runs, so fewer leaves the Q2 more of it.
+var keep atomic.Int32
+
+func init() { keep.Store(MaxEpisodes) }
+
+func keepCount() int { return int(keep.Load()) }
+
+// SetKeep makes each show keep its newest n episodes (1 to MaxEpisodes), letting the older ones go
+// now, in memory and in its saved copy. An episode on the card, or one added from the account,
+// stays whatever its age. A larger n brings older ones back as each show's feed is next read.
+// It reads the card for each show it trims, so it runs outside any request.
+func (l *Library) SetKeep(n int) {
+	n = max(1, min(n, MaxEpisodes))
+	was := int(keep.Swap(int32(n)))
+	l.mu.Lock()
+	if n > was { // each show's next read is in full, not "not modified", so the older ones come back
+		for _, s := range l.shows {
+			if s.c != nil && (s.c.ETag != "" || s.c.Modified != "") {
+				c := *s.c
+				c.ETag, c.Modified = "", ""
+				s.c = &c
+			}
+		}
+	}
+	var long []*show
+	var folders []string
+	for _, s := range l.shows {
+		if s.c != nil && len(s.c.Episodes) > n {
+			long, folders = append(long, s), append(folders, s.Folder)
+		}
+	}
+	l.mu.Unlock()
+	for i, s := range long {
+		on := l.onCard(folders[i]) // outside l.mu, as Downloaded reads it
+		l.mu.Lock()
+		if s.c == nil || len(s.c.Episodes) <= n || keepCount() != n {
+			l.mu.Unlock()
+			continue
+		}
+		kept := make([]feed.Episode, 0, n)
+		for i, e := range s.c.Episodes {
+			if i < n || e.Extra {
+				kept = append(kept, e)
+			} else if name, ok := s.names[EpisodeID(e.GUID)]; ok && on[strings.ToLower(name)] != nil {
+				kept = append(kept, e)
+			}
+		}
+		c := *s.c
+		c.Episodes = kept
+		s.setCache(&c)
+		b, _ := json.Marshal(&c)
+		key := s.Key
+		l.mu.Unlock()
+		l.saveCache(key, b)
+	}
+}
+
+// keepOnCard adds back to c the episodes on the card (by their file names, names) that the Episodes
+// Per Show count let go, from the feed as read (feedEps) or the show's last copy (prev), so a
+// downloaded episode stays in the show and in Downloaded however old it is.
+func keepOnCard(c *cache, names map[string]string, on map[string]os.DirEntry, feedEps []feed.Episode, prev *cache) bool {
+	if len(on) == 0 || len(names) == 0 {
+		return false
+	}
+	n := len(c.Episodes)
+	have := make(map[string]bool, len(c.Episodes))
+	for _, e := range c.Episodes {
+		have[e.GUID] = true
+	}
+	add := func(eps []feed.Episode) {
+		for _, e := range eps {
+			if have[e.GUID] {
+				continue
+			}
+			if name, ok := names[EpisodeID(e.GUID)]; ok && on[strings.ToLower(name)] != nil {
+				c.Episodes = append(c.Episodes, e)
+				have[e.GUID] = true
+			}
+		}
+	}
+	add(feedEps)
+	if prev != nil {
+		add(prev.Episodes)
+	}
+	return len(c.Episodes) > n
 }

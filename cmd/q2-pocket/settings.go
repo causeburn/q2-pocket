@@ -31,6 +31,10 @@ type settings struct {
 	// its segments (they submit them themselves).
 	YouTubeFallback bool `json:"youtube_fallback,omitempty"`
 
+	// EpisodesKept is Episodes Per Show: each show's newest this many kept (keepChoices; 0 is
+	// library.MaxEpisodes). The user's, 2026-12-21: fewer leaves the Q2 more memory.
+	EpisodesKept int `json:"episodes_per_show,omitempty"`
+
 	YouTubeKey    string `json:"youtube_api_key,omitempty"`
 	SpotifyID     string `json:"spotify_client_id,omitempty"`
 	SpotifySecret string `json:"spotify_client_secret,omitempty"`
@@ -59,6 +63,19 @@ func (s settings) nextCount() int {
 		}
 	}
 	return nextFirst
+}
+
+// keepChoices are Episodes Per Show's counts, largest first, as its row goes through them.
+var keepChoices = []int{500, 100, 50, 10, 3, 1}
+
+// keepCount is s's Episodes Per Show, one of keepChoices (500, as before, unless chosen).
+func (s settings) keepCount() int {
+	for _, n := range keepChoices {
+		if n == s.EpisodesKept {
+			return n
+		}
+	}
+	return keepChoices[0]
 }
 
 // settingsVersion 2: Up Next's default became its first upNextFirst, not all of it, so a config

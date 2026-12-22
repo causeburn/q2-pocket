@@ -574,3 +574,65 @@ func TestShowsPaged(t *testing.T) {
 		t.Fatalf("%d rows, cursor %q, message %q", len(r.rows), r.cursor, r.message)
 	}
 }
+
+// TestEpisodesPerShow: the setting goes 500, 100, 50, 10, 3, 1 and round; a show then keeps its newest
+// that many, plus an older one on the card, through a fresh read of its feed too.
+func TestEpisodesPerShow(t *testing.T) {
+	srv := host(t)
+	a, _ := startApp(t)
+	si, err := a.lib.Subscribe(context.Background(), srv.URL+"/feed.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := spot(t, a, "show", si.Key, "40").rows[4] // Episode 1, the oldest
+	if old[2] != "Episode 1" || spot(t, a, "get", old[4]).message != "Downloading" {
+		t.Fatalf("%q", old)
+	}
+	until(t, "the download", func() answer { return spot(t, a, "downloaded") },
+		func(r answer) bool { return len(r.rows) == 1 && r.rows[0][0] == "local" })
+
+	row := func() [6]string {
+		return findRow(t, spot(t, a, "adfree"), "Episodes Per Show: "+strconv.Itoa(a.settings().keepCount()))
+	}
+	if r := row(); r[1] != "set" || r[4] != "keep" || a.settings().keepCount() != 500 {
+		t.Fatalf("%q", r)
+	}
+	var seen []string
+	for range keepChoices {
+		seen = append(seen, spot(t, a, "set", "keep").message)
+	}
+	if strings.Join(seen, "|") != "Episodes per show: 100|Episodes per show: 50|Episodes per show: 10|Episodes per show: 3|Episodes per show: 1|Episodes per show: 500" {
+		t.Fatalf("%q", seen)
+	}
+	// Round to 500 again: a fresh read of the feed brings back what the counts on the way let go.
+	if err := a.lib.Refresh(context.Background(), si.Key); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(spot(t, a, "show", si.Key, "40").rows); n != 5 {
+		t.Fatalf("back to 500: %d past 40", n)
+	}
+	for a.settings().keepCount() != 3 {
+		spot(t, a, "set", "keep")
+	}
+	shown := func() []string { // the show's episodes, past Show Options
+		return titles(spot(t, a, "show", si.Key))[1:]
+	}
+	until(t, "the trim", func() answer { return spot(t, a, "show", si.Key) },
+		func(r answer) bool { return len(r.rows) == 5 })
+	if got := strings.Join(shown(), "|"); got != "Episode 45|Episode 44|Episode 43|Episode 1" {
+		t.Fatalf("kept %q", got)
+	}
+	if err := a.lib.Refresh(context.Background(), si.Key); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(shown(), "|"); got != "Episode 45|Episode 44|Episode 43|Episode 1" {
+		t.Fatalf("after a refresh %q", got)
+	}
+	if d := spot(t, a, "downloaded"); len(d.rows) != 1 || d.rows[0][2] != "Episode 1" {
+		t.Fatalf("downloaded %q", titles(d))
+	}
+	b, _ := os.ReadFile(filepath.Join(a.opts.dir, "config.json"))
+	if !strings.Contains(string(b), `"episodes_per_show": 3`) {
+		t.Fatalf("%s", b)
+	}
+}

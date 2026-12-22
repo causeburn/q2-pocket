@@ -631,6 +631,8 @@ func (a *app) adfreePage() q2spot.Reply {
 		rows = append(rows, info("Ads Not Removed: None", "Every episode on the Q2 was checked for ads"))
 	}
 	rows = append(rows, list("readd", "", "Remove Ads Again", "Download an episode again and check it for ads anew"))
+	rows = append(rows, act("set", "keep", "Episodes Per Show: "+strconv.Itoa(s.keepCount()),
+		"Newest kept in memory for each show; fewer leaves the Q2 more memory"))
 	if a.pc.SignedIn() {
 		rows = append(rows, act("set", "upnext", "Download Up Next: "+upn, "Kept downloaded, in order; Download All on Up Next gets the rest"),
 			act("set", "nextn", "Download Next: "+plural(s.nextCount(), "Episode"), "How many Download Next on Up Next asks for"),
@@ -753,6 +755,15 @@ func (a *app) setOption(name string) q2spot.Reply {
 			}
 			s.NextCount = next
 			msg = "Download Next: " + plural(next, "episode")
+		case "keep":
+			cur, next := s.keepCount(), keepChoices[0]
+			for i, c := range keepChoices {
+				if c == cur && i+1 < len(keepChoices) {
+					next = keepChoices[i+1]
+				}
+			}
+			s.EpisodesKept = next
+			msg = "Episodes per show: " + strconv.Itoa(next)
 		case "deleteplayed":
 			s.DeletePlayed = !s.DeletePlayed
 			msg = "Delete played: " + onOff(s.DeletePlayed)
@@ -785,6 +796,9 @@ func (a *app) setOption(name string) q2spot.Reply {
 	}
 	if name == "upnext" || name == "twoway" {
 		a.sy.kick()
+	}
+	if name == "keep" {
+		go a.lib.SetKeep(a.settings().keepCount())
 	}
 	if msg == "" {
 		return q2spot.Fail(q2spot.Bad, "No such setting")
