@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -526,5 +527,50 @@ func TestSleepTimerNeedsFirmware(t *testing.T) {
 				t.Fatalf("caps %q: Sleep Timer offered", caps)
 			}
 		}
+	}
+}
+
+// TestShowsPaged: more shows than a reply holds come in pages, every one reachable, and a list that
+// long isn't asked again every 2 s (the wheel over it froze the Q2).
+func TestShowsPaged(t *testing.T) {
+	srv := host(t)
+	a, _ := startApp(t)
+	const n = 120
+	for i := 0; i < n; i++ {
+		if _, err := a.lib.Subscribe(context.Background(), fmt.Sprintf("%s/feed.xml?n=%d", srv.URL, i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := 0
+	cur := ""
+	for page := 0; ; page++ {
+		var r answer
+		if cur == "" {
+			r = spot(t, a, "shows")
+		} else {
+			r = spot(t, a, "shows", cur)
+		}
+		seen += len(r.rows)
+		if r.cursor == "" {
+			if r.message != "" {
+				t.Fatalf("last page's message %q", r.message)
+			}
+			break
+		}
+		if r.message != "pages" {
+			t.Fatalf("page %d: message %q, cursor %q", page, r.message, r.cursor)
+		}
+		cur = r.cursor
+		if page > 5 {
+			t.Fatal("no end")
+		}
+	}
+	if seen != n {
+		t.Fatalf("%d of %d shows", seen, n)
+	}
+
+	os.WriteFile(q2.CapsFile, []byte("playlist progress\n"), 0o644) // older firmware: More…
+	if r := spot(t, a, "shows"); len(r.rows) != q2spot.MaxRows || r.cursor != "50" || r.message != "" {
+		t.Fatalf("%d rows, cursor %q, message %q", len(r.rows), r.cursor, r.message)
 	}
 }

@@ -382,7 +382,7 @@ func (a *app) device(req q2spot.Request) q2spot.Reply {
 	case "setsleep":
 		return a.setSleep(key)
 	case "shows":
-		return a.shows()
+		return a.shows(cursor(req, 0))
 	case "show":
 		return a.show(key, cursor(req, 1))
 	case "opts":
@@ -630,7 +630,11 @@ func spaced(pin string) string {
 	return pin
 }
 
-func (a *app) shows() q2spot.Reply {
+// shows is the Podcasts level, q2spot.MaxRows shows a reply. A reply has room for only that many
+// rows, so a longer list goes in pages: with the word pages the firmware fetches them all into one
+// list (up to 500 rows), else More… does. A list of more than one page isn't asked again every 2 s
+// while shows load: asking for, and redrawing, a list that long under the wheel froze the Q2.
+func (a *app) shows(off int) q2spot.Reply {
 	shows := a.lib.Shows()
 	if len(shows) == 0 {
 		return q2spot.Reply{Rows: []q2spot.Row{info("No shows yet", "Search, or add from your phone")}}
@@ -663,7 +667,20 @@ func (a *app) shows() q2spot.Reply {
 		}
 		rows = append(rows, list("show", s.Key, s.Title, sub))
 	}
-	return live(rows, "", busy)
+	off = min(off, len(rows))
+	end := min(off+q2spot.MaxRows, len(rows))
+	next := ""
+	if end < len(rows) {
+		next = strconv.Itoa(end)
+	}
+	if off == 0 && next == "" {
+		return live(rows, "", busy)
+	}
+	r := q2spot.Reply{Rows: rows[off:end], Cursor: next}
+	if next != "" && q2.HasCap("pages") {
+		r.Message = "pages"
+	}
+	return r
 }
 
 func (a *app) show(key string, off int) q2spot.Reply {
