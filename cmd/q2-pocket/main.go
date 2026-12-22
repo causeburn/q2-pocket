@@ -32,7 +32,7 @@ import (
 	"q2-pocket/internal/youtube"
 )
 
-const version = "q2-v1.20.4"
+const version = "q2-v1.20.5"
 
 // userAgent is the app's name to the hosts it fetches from: hosts count listens by it.
 var userAgent = "Q2Pocket/" + version[len("q2-v"):] + " (Shanling Q2; Q2 Pod card app)"
@@ -96,9 +96,12 @@ type app struct {
 	getting map[string]bool // Pocket Casts episodes whose show is being added to download them
 	// getFailed: Pocket Casts episodes a press couldn't download, why (their rows say it)
 	getFailed map[string]string
-	lists     map[string]cached   // Discover's lists, by name
-	fileJobs  map[string]*fileJob // uploaded files downloading
-	fileMu    sync.Mutex          // one file at a time
+	lists     map[string]cached    // Discover's lists, by name
+	failedAt  map[string]time.Time // Discover's requests that failed, when (failedLately)
+	fileJobs  map[string]*fileJob  // uploaded files downloading
+	fileMu    sync.Mutex           // one file at a time
+	wasOnline bool                 // run's own: online a second ago (watchOnline)
+	feedsNow  chan struct{}        // back online: the shows due an update get it now
 	quit      chan struct{}
 	once      sync.Once
 }
@@ -195,6 +198,7 @@ func start(o options) (*app, error) {
 	cl := &clean.Cleaner{Dir: o.dir, Fetch: &http.Client{Transport: tlsroots.Transport(), Timeout: 30 * time.Minute},
 		API: &http.Client{Transport: feeds, Timeout: 60 * time.Second}, Agent: agent, PC: pc,
 		Settings: func() clean.Settings { return a.cleanSettings() },
+		ForShow:  func(key string, s clean.Settings) clean.Settings { return adsFor(a.lib.Ads(key), s) },
 		Free:     memFree, Log: logMem, Browsing: func() bool { return a.browsing() },
 		YouTube: &youtube.Client{HTTP: &http.Client{Transport: feeds, Timeout: 60 * time.Second}, Agent: agent}}
 	lib, err := library.Open(library.Options{
@@ -226,7 +230,8 @@ func start(o options) (*app, error) {
 		client: &http.Client{Transport: feeds, Timeout: 10 * time.Second}, used: time.Now(),
 		web:   &http.Client{Transport: tlsroots.Transport()},
 		armed: map[string]time.Time{}, found: map[string]string{}, loads: map[string]*load{},
-		quit: make(chan struct{})}
+		quit: make(chan struct{}), feedsNow: make(chan struct{}, 1)}
+	a.wasOnline = a.online()
 	a.sy = newSyncer(a)
 	if a.ln, a.port = listen(o.port); a.ln == nil {
 		return nil, fmt.Errorf("no port for the phone's page from %d", o.port)
@@ -251,14 +256,18 @@ func start(o options) (*app, error) {
 	}
 	a.goBG(func() {
 		lib.Retag(ctx) // episodes an older version left untagged, with the art the feeds had
-		for first := true; ; first = false {
-			lib.RefreshAll(ctx, staleAfter)
-			if first { // a cover the feed's fresh art address gives now
-				lib.Retag(ctx)
+		for first := true; ; {
+			if a.online() { // else every show would fail: once the Wi-Fi is back (feedsNow)
+				lib.RefreshAll(ctx, staleAfter)
+				if first { // a cover the feed's fresh art address gives now
+					lib.Retag(ctx)
+				}
+				first = false
 			}
 			select {
 			case <-ctx.Done():
 				return
+			case <-a.feedsNow:
 			case <-time.After(refreshEvery):
 			}
 		}
@@ -307,6 +316,7 @@ func (a *app) run() {
 			return
 		case <-t.C:
 			a.writeState()
+			a.watchOnline()
 			a.sy.star()
 			if time.Since(a.rescanAt) >= rescanEvery {
 				a.rescanAt = time.Now()

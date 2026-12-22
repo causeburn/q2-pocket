@@ -568,8 +568,8 @@ func TestShowsPaged(t *testing.T) {
 			t.Fatal("no end")
 		}
 	}
-	if seen != n {
-		t.Fatalf("%d of %d shows", seen, n)
+	if seen != n+1 { // and A to Z, first
+		t.Fatalf("%d of %d shows", seen-1, n)
 	}
 
 	os.WriteFile(q2.CapsFile, []byte("playlist progress\n"), 0o644) // older firmware: More…

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"q2-pocket/internal/clean"
+	"q2-pocket/internal/library"
 	"q2-pocket/internal/pocketcasts"
 	"q2-pocket/internal/q2"
 )
@@ -107,6 +108,27 @@ func (s settings) removalsLine() string {
 		return "Off"
 	}
 	return "Partly On"
+}
+
+// offNote is the menu's reminder that ad removal is off, or some of it; "" with all of it on.
+func (s settings) offNote() string {
+	switch s.removalsLine() {
+	case "On":
+		return ""
+	case "Off":
+		return "Ad removal is off"
+	}
+	return "Some ad removal is off"
+}
+
+// adsFor is the cleaner's settings for a show with its own Ad Removal choice: all four removals on,
+// or off, or as they are.
+func adsFor(choice string, s clean.Settings) clean.Settings {
+	if choice != library.AdsDefault {
+		on := choice == library.AdsOn
+		s.Ads, s.Sponsors, s.SelfPromo, s.Copy = on, on, on, on
+	}
+	return s
 }
 
 // loadSettings reads config.json, making the key and PIN the first time; they stay, so a phone

@@ -425,7 +425,7 @@ func TestRemovalSwitches(t *testing.T) {
 				t.Errorf("%s off: %s is %v on the phone, %v for the cleaner", n.id, names[j].id, on.phone, on.clean)
 			}
 		}
-		if row := findRow(t, spot(t, a, "menu"), "Ads & Sponsors"); row[3] != "Partly On" {
+		if row := findRow(t, spot(t, a, "menu"), "Ads & Sponsors"); row[3] != "Some ad removal is off" {
 			t.Errorf("menu row %v", row)
 		}
 		if r := spot(t, a, "set", n.id); !strings.HasSuffix(r.message, ": On") {
@@ -439,7 +439,7 @@ func TestRemovalSwitches(t *testing.T) {
 	r = spot(t, a, "adfree")
 	findRow(t, r, "Remove Ads: Off")
 	findRow(t, r, "Remove Sponsor Reads: Off")
-	if row := findRow(t, spot(t, a, "menu"), "Ads & Sponsors"); row[3] != "Off" {
+	if row := findRow(t, spot(t, a, "menu"), "Ads & Sponsors"); row[3] != "Ad removal is off" {
 		t.Errorf("menu row %v", row)
 	}
 	spot(t, a, "set", "ads") // on again: left are ads, self-promotion and the second copy

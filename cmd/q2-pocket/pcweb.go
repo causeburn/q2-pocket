@@ -346,7 +346,7 @@ func (w *web) pc(rw http.ResponseWriter, r *http.Request, route string, post boo
 		eps, err, loading := a.sy.list(name)
 		out := w.pcPageJSON(eps, r.URL.Query())
 		out["loading"] = loading || eps == nil && err == nil
-		if err != nil {
+		if err != nil && eps == nil { // else the older copy
 			out["error"] = say(err)
 		}
 		if name == "starred" { // its Download All and Download Next, as Up Next's
@@ -364,7 +364,7 @@ func (w *web) pc(rw http.ResponseWriter, r *http.Request, route string, post boo
 				"size": int64(f.Size), "onCard": fileThere(a.filePath(f)), "state": a.fileState(f.UUID)})
 		}
 		res := map[string]any{"loading": loading || files == nil && err == nil, "files": out}
-		if err != nil {
+		if err != nil && files == nil {
 			res["error"] = say(err)
 		}
 		reply(rw, http.StatusOK, res)

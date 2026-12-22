@@ -82,6 +82,22 @@ type Show struct {
 	Auto                    bool
 	PC                      string // Pocket Casts' id: its episodes come from Pocket Casts
 	Hidden                  bool   // not subscribed: kept for its episodes in Up Next, Starred…
+	Ads                     string // its own Ad Removal: AdsDefault, AdsOn or AdsOff
+}
+
+// A show's Ad Removal: as the app's settings have it, or always all of it, or none.
+const (
+	AdsDefault = ""
+	AdsOn      = "on"
+	AdsOff     = "off"
+)
+
+// adsChoice is s if it is a show's Ad Removal, else AdsDefault (a file edited by hand).
+func adsChoice(s string) string {
+	if s == AdsOn || s == AdsOff {
+		return s
+	}
+	return AdsDefault
 }
 
 // cache is feeds/<key>.json.
@@ -143,6 +159,7 @@ type ShowInfo struct {
 	Key, URL, Title, Author, Folder, Image string
 	PC                                     string
 	Auto, Hidden                           bool
+	Ads                                    string // its own Ad Removal: AdsDefault, AdsOn or AdsOff
 	Episodes, OnCard                       int
 	Latest, Checked                        time.Time
 	Refreshing, Fetched                    bool
@@ -198,7 +215,7 @@ func Open(o Options) (*Library, error) {
 		if l.byURL(ol.URL) != nil {
 			continue
 		}
-		s := &show{Show: Show{Key: ol.Key, URL: ol.URL, Title: ol.Title, Folder: ol.Folder, Auto: ol.Auto, PC: ol.PC, Hidden: ol.Hidden}}
+		s := &show{Show: Show{Key: ol.Key, URL: ol.URL, Title: ol.Title, Folder: ol.Folder, Auto: ol.Auto, PC: ol.PC, Hidden: ol.Hidden, Ads: adsChoice(ol.Ads)}}
 		if s.Key == "" || l.find(s.Key) != nil { // none, or another show's (a file edited by hand)
 			s.Key, dirty = KeyFor(ol.URL), true
 			for l.find(s.Key) != nil {
@@ -264,12 +281,12 @@ func (l *Library) byURL(u string) *show {
 
 func (l *Library) sort() {
 	sort.SliceStable(l.shows, func(i, j int) bool {
-		return strings.ToLower(sortTitle(l.shows[i].Title)) < strings.ToLower(sortTitle(l.shows[j].Title))
+		return strings.ToLower(SortTitle(l.shows[i].Title)) < strings.ToLower(SortTitle(l.shows[j].Title))
 	})
 }
 
-// sortTitle leaves a leading "The " out, as the Q2's Library sorts artists.
-func sortTitle(s string) string {
+// SortTitle leaves a leading "The " out, as the Q2's Library sorts artists.
+func SortTitle(s string) string {
 	if len(s) > 4 && strings.EqualFold(s[:4], "the ") {
 		return s[4:]
 	}
@@ -299,7 +316,7 @@ func (l *Library) folderFor(title, key string) string {
 func (l *Library) outlines() []feed.Outline {
 	out := make([]feed.Outline, 0, len(l.shows))
 	for _, s := range l.shows {
-		out = append(out, feed.Outline{Title: s.Title, URL: s.URL, Key: s.Key, Folder: s.Folder, Auto: s.Auto, PC: s.PC, Hidden: s.Hidden})
+		out = append(out, feed.Outline{Title: s.Title, URL: s.URL, Key: s.Key, Folder: s.Folder, Auto: s.Auto, PC: s.PC, Hidden: s.Hidden, Ads: s.Ads})
 	}
 	return out
 }
@@ -332,7 +349,7 @@ func (l *Library) saveCache(key string, b []byte) {
 
 func info(s *show) ShowInfo {
 	si := ShowInfo{Key: s.Key, URL: s.URL, Title: s.Title, Folder: s.Folder, Auto: s.Auto, Refreshing: s.busy,
-		PC: s.PC, Hidden: s.Hidden}
+		PC: s.PC, Hidden: s.Hidden, Ads: s.Ads}
 	if c := s.c; c != nil {
 		si.Fetched = !c.Checked.IsZero()
 		si.Author, si.Image, si.Checked, si.Err = c.Author, c.Image, c.Checked, c.Err
@@ -346,12 +363,28 @@ func info(s *show) ShowInfo {
 
 // Shows is every subscription, by title, with how many episodes are on the card (not the shows
 // kept only for an episode).
-func (l *Library) Shows() []ShowInfo {
+func (l *Library) Shows() []ShowInfo { return l.ShowsWhere(nil) }
+
+// Titles is every subscription's title, sorted as Shows is, without reading the card.
+func (l *Library) Titles() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []string
+	for _, s := range l.shows {
+		if !s.Hidden {
+			out = append(out, s.Title)
+		}
+	}
+	return out
+}
+
+// ShowsWhere is Shows, only those whose titles want takes (nil: all), so only their folders are read.
+func (l *Library) ShowsWhere(want func(title string) bool) []ShowInfo {
 	l.mu.Lock()
 	out := make([]ShowInfo, 0, len(l.shows))
 	names := make([]map[string]string, 0, len(l.shows))
 	for _, s := range l.shows {
-		if s.Hidden {
+		if s.Hidden || want != nil && !want(s.Title) {
 			continue
 		}
 		out = append(out, info(s))
@@ -837,7 +870,7 @@ func (l *Library) Import(outlines []feed.Outline) int {
 		if title == "" {
 			title = u
 		}
-		s := &show{Show: Show{Key: key, URL: u, Title: title, Auto: ol.Auto}}
+		s := &show{Show: Show{Key: key, URL: u, Title: title, Auto: ol.Auto, Ads: adsChoice(ol.Ads)}}
 		s.Folder = l.folderFor(title, key)
 		l.shows = append(l.shows, s)
 		n++
@@ -880,6 +913,34 @@ func (l *Library) SetAuto(key string, on bool) error {
 	}
 	s.Auto = on
 	return l.saveOPML()
+}
+
+// SetAds sets a show's own Ad Removal.
+func (l *Library) SetAds(key, choice string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s := l.find(key)
+	if s == nil {
+		return ErrNoShow
+	}
+	s.Ads = adsChoice(choice)
+	return l.saveOPML()
+}
+
+// Ads is a show's own Ad Removal; AdsDefault for one not here.
+func (l *Library) Ads(key string) string { return l.AdsChoices()[key] }
+
+// AdsChoices is the shows with an Ad Removal of their own, by key.
+func (l *Library) AdsChoices() map[string]string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := map[string]string{}
+	for _, s := range l.shows {
+		if s.Ads != AdsDefault {
+			out[s.Key] = s.Ads
+		}
+	}
+	return out
 }
 
 // Refresh fetches a show's feed again (conditionally), keeping episodes the feed no longer lists

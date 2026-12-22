@@ -58,7 +58,11 @@ func (a *app) onCard() cardList {
 	}
 	eps, _ := a.lib.Downloaded()
 	not := map[string]string{}
+	choice := a.lib.AdsChoices()
 	for _, e := range eps {
+		if choice[e.Key] == library.AdsOff { // the show's ads are to stay (the user's, 2026-12-22)
+			continue
+		}
 		if why, ok := notRemoved(clean.Load(a.opts.dir, e.Key, e.EID)); ok {
 			not[e.Key+":"+e.EID] = why
 		}

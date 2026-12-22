@@ -25,9 +25,9 @@ import (
 // A row's position is the op a held Play/Pause sends. A reply whose message is "refresh" is asked
 // again every 2 s while it is on screen, which is how progress moves.
 //
-// Ops: menu; shows; show <key> [cursor]; opts <key>; latest [cursor]; downloaded [cursor]; downloads;
+// Ops: menu; shows; letters; letter <letter> [cursor]; show <key> [cursor]; opts <key>; latest [cursor]; downloaded [cursor]; downloads;
 // search <term>; preview <key> [cursor]. Actions: get, cancel <key:eid>; del:<key>:<eid> (held twice);
-// sub, refresh1, auto, getlatest, wipe (twice), unsub (twice) <key>; refresh; retryall; cancelall;
+// sub, refresh1, auto, showads, getlatest, wipe (twice), unsub (twice) <key>; refresh; retryall; cancelall;
 // stop.
 
 const (
@@ -382,7 +382,8 @@ func (a *app) device(req q2spot.Request) q2spot.Reply {
 			"preview", "get", "cancel", "del", "sub", "refresh", "refresh1", "auto", "getlatest", "wipe", "unsub",
 			"retryall", "cancelall", "stop", "sleep", "setsleep", "upnext", "inprog", "new", "starred", "history",
 			"discover", "dlist", "dshow", "dsub", "adfree", "set", "sync", "files", "fget", "pcget", "upq", "upf", "unq", "upplay",
-			"dlall", "dlnext", "nextn", "stopafter", "resume", "readd", "redo", "notremoved", "redoall"} {
+			"dlall", "dlnext", "nextn", "stopafter", "resume", "readd", "redo", "notremoved", "redoall",
+			"letters", "letter", "showads"} {
 			rows = append(rows, q2spot.Row{Kind: "op", URI: op})
 		}
 		return q2spot.Reply{Message: version, Rows: rows}
@@ -394,6 +395,10 @@ func (a *app) device(req q2spot.Request) q2spot.Reply {
 		return a.setSleep(key)
 	case "shows":
 		return a.shows(cursor(req, 0))
+	case "letters":
+		return a.letters()
+	case "letter":
+		return a.letter(key, cursor(req, 1))
 	case "show":
 		return a.show(key, cursor(req, 1))
 	case "opts":
@@ -434,6 +439,9 @@ func (a *app) device(req q2spot.Request) q2spot.Reply {
 	case "sub":
 		return a.subscribe(key)
 	case "refresh":
+		if !a.online() {
+			return ok("No Wi-Fi: shows update once it's back")
+		}
 		go a.lib.RefreshAll(a.ctx, 0)
 		return ok("Updating " + plural(len(a.lib.Shows()), "show"))
 	case "refresh1":
@@ -454,6 +462,17 @@ func (a *app) device(req q2spot.Request) q2spot.Reply {
 			return ok("New episodes won't download by themselves")
 		}
 		return ok("New episodes will download when Pocket updates")
+	case "showads":
+		si, found := a.lib.Show(key)
+		if !found {
+			return q2spot.Fail(q2spot.Unavailable, say(library.ErrNoShow))
+		}
+		next := map[string]string{library.AdsDefault: library.AdsOn, library.AdsOn: library.AdsOff}[si.Ads]
+		if err := a.lib.SetAds(key, next); err != nil {
+			return q2spot.Fail(q2spot.Error, "Couldn't save the setting")
+		}
+		cardChanged() // Ads Not Removed leaves out the shows Always Off
+		return ok("Ad removal for this show: " + adsNames[next])
 	case "getlatest":
 		eps, err := a.lib.Episodes(key)
 		if err != nil || len(eps) == 0 {
@@ -482,7 +501,7 @@ func (a *app) device(req q2spot.Request) q2spot.Reply {
 			err := a.pc.Unsubscribe(ctx, si.PC)
 			cancel()
 			if err != nil {
-				return q2spot.Fail(q2spot.Offline, "Couldn't unsubscribe in Pocket Casts: "+say(err))
+				return q2spot.Fail(q2spot.Offline, "Couldn't unsubscribe. "+a.why(err))
 			}
 		}
 		if err := a.lib.Unsubscribe(key); err != nil {
@@ -559,6 +578,9 @@ func (a *app) menu() q2spot.Reply {
 	s := a.settings()
 	_, ads, sp, sec, _ := a.cutSoFar()
 	adSub := s.removalsLine()
+	if note := s.offNote(); note != "" { // a reminder (the user's, 2026-12-22)
+		adSub = note
+	}
 	if ads+sp > 0 {
 		adSub = join(adSub, plural(ads+sp, "cut"), length(int(sec)))
 	}
@@ -580,6 +602,9 @@ func (a *app) menu() q2spot.Reply {
 			sub = "Updating " + plural(busy, "show") + "…"
 		} else if oldest := oldestCheck(shows); !oldest.IsZero() {
 			sub = "Updated " + ago(oldest)
+		}
+		if busy == 0 && !a.online() {
+			sub = join("No Wi-Fi", sub)
 		}
 		rows = append(rows, act("refresh", "", "Refresh All", sub))
 	}
@@ -643,10 +668,18 @@ func spaced(pin string) string {
 // list (up to 500 rows), else More… does. A list of more than one page isn't asked again every 2 s
 // while shows load: asking for, and redrawing, a list that long under the wheel froze the Q2.
 func (a *app) shows(off int) q2spot.Reply {
-	shows := a.lib.Shows()
-	if len(shows) == 0 {
+	rows, busy := showRows(a.lib.Shows())
+	if len(rows) == 0 {
 		return q2spot.Reply{Rows: []q2spot.Row{info("No shows yet", "Search, or add from your phone")}}
 	}
+	if len(rows) >= lettersFrom {
+		rows = append([]q2spot.Row{list("letters", "", "A to Z", "Go to a letter")}, rows...)
+	}
+	return showPage(rows, off, busy)
+}
+
+// showRows is shows as rows, and whether one is loading.
+func showRows(shows []library.ShowInfo) ([]q2spot.Row, bool) {
 	busy := false
 	var rows []q2spot.Row
 	for _, s := range shows {
@@ -675,20 +708,7 @@ func (a *app) shows(off int) q2spot.Reply {
 		}
 		rows = append(rows, list("show", s.Key, s.Title, sub))
 	}
-	off = min(off, len(rows))
-	end := min(off+q2spot.MaxRows, len(rows))
-	next := ""
-	if end < len(rows) {
-		next = strconv.Itoa(end)
-	}
-	if off == 0 && next == "" {
-		return live(rows, "", busy)
-	}
-	r := q2spot.Reply{Rows: rows[off:end], Cursor: next}
-	if next != "" && q2.HasCap("pages") {
-		r.Message = "pages"
-	}
-	return r
+	return rows, busy
 }
 
 func (a *app) show(key string, off int) q2spot.Reply {
@@ -704,7 +724,11 @@ func (a *app) show(key string, off int) q2spot.Reply {
 			return live(append(rows, info("Loading…", library.Host(si.URL))), "", true)
 		}
 		if si.Err != "" {
-			rows = append(rows, info("Couldn't update", si.Err))
+			if a.online() {
+				rows = append(rows, info("Couldn't update", si.Err))
+			} else {
+				rows = append(rows, info("No Wi-Fi", "Updated "+ago(si.Checked)+" · Updates once it's back"))
+			}
 		}
 		if len(eps) == 0 && si.Fetched {
 			rows = append(rows, info("No episodes", "The feed has no audio episodes"))
@@ -727,7 +751,7 @@ func (a *app) showOpts(key string) q2spot.Reply {
 	if si.Auto {
 		auto = act("auto", key, "Download New Episodes: On", "Each new one downloads when Podcasts updates")
 	}
-	rows := []q2spot.Row{act("refresh1", key, "Update Now", updated), auto}
+	rows := []q2spot.Row{act("refresh1", key, "Update Now", updated), auto, a.showAdsRow(si)}
 	eps, _ := a.lib.Episodes(key)
 	if len(eps) > 0 {
 		rows = append(rows, act("getlatest", key, "Download Latest Episode", eps[0].Title))
@@ -758,8 +782,25 @@ func (a *app) showOpts(key string) q2spot.Reply {
 	return live(rows, "", si.Refreshing)
 }
 
+// adsNames is a show's Ad Removal choices, as its row goes through them.
+var adsNames = map[string]string{library.AdsDefault: "Default", library.AdsOn: "Always On", library.AdsOff: "Always Off"}
+
+// showAdsRow is a show's own Ad Removal (the user's, 2026-12-22): Default follows Ads & Sponsors;
+// Always On and Always Off win over it, for all four removals together.
+func (a *app) showAdsRow(si library.ShowInfo) q2spot.Row {
+	sub := "Follows Ads & Sponsors: " + a.settings().removalsLine()
+	switch si.Ads {
+	case library.AdsOn:
+		sub = "Removed for this show, whatever Ads & Sponsors says"
+	case library.AdsOff:
+		sub = "Left in for this show, whatever Ads & Sponsors says"
+	}
+	return act("showads", si.Key, "Ad Removal: "+adsNames[si.Ads], sub)
+}
+
 func (a *app) downloads() q2spot.Reply {
 	jobs := a.lib.DL.Jobs()
+	offline := !a.online()
 	if len(jobs) == 0 {
 		rows := []q2spot.Row{info("Nothing downloading", "Press an episode to download it")}
 		if a.sy.held() {
@@ -781,6 +822,9 @@ func (a *app) downloads() q2spot.Reply {
 			why := "Waiting"
 			if j.Err != "" {
 				why = "Trying again soon: " + j.Err
+			}
+			if offline {
+				why = "Waiting for Wi-Fi"
 			}
 			rows = append(rows, act("cancel", id, j.Title, join(j.Show, why)))
 		}
@@ -826,6 +870,9 @@ func (a *app) search(term string, off int) q2spot.Reply {
 	}
 	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
 	defer cancel()
+	if !a.online() {
+		return a.offlinePage("")
+	}
 	found, err := directory.Search(ctx, a.client, term, 30)
 	if err != nil {
 		return q2spot.Fail(q2spot.Offline, say(err))
@@ -913,6 +960,12 @@ func (a *app) preview(key string, off int) q2spot.Reply {
 	}
 	if si, ok := a.subscribedTo(what); ok {
 		return a.show(si.Key, off)
+	}
+	a.mu.Lock()
+	loaded := a.loads[what] != nil
+	a.mu.Unlock()
+	if !loaded && !a.online() {
+		return a.offlinePage("")
 	}
 	r, err, done := a.fetchFeed(what)
 	if !done {

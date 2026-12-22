@@ -91,7 +91,9 @@ type Cleaner struct {
 	Agent    string
 	PC       *pocketcasts.Client
 	Settings func() Settings
-	Free     func() int64 // bytes of memory free for a check (-1 unknown); nil: no limit
+	// ForShow is the settings for a show by its key, its own choice over the user's; nil: no show has one
+	ForShow func(key string, s Settings) Settings
+	Free    func() int64 // bytes of memory free for a check (-1 unknown); nil: no limit
 	// Browsing is whether the Q2's page is in use: a check waits for it to close (up to browseWait),
 	// so its memory isn't taken while the user scrolls (the user's, 2026-12-21). nil: never waits.
 	Browsing func() bool
@@ -155,6 +157,15 @@ const (
 	notesFor        = 30 * time.Minute
 )
 
+// settings is the settings for an episode: its show's.
+func (c *Cleaner) settings(e Episode) Settings {
+	s := c.Settings()
+	if c.ForShow != nil {
+		s = c.ForShow(e.Key, s)
+	}
+	return s
+}
+
 func (c *Cleaner) logf(format string, args ...any) {
 	if c.Log != nil {
 		c.Log(format, args...)
@@ -217,7 +228,7 @@ func (c *Cleaner) path(kind, key, eid, ext string) string {
 func (c *Cleaner) Clean(ctx context.Context, part string, e Episode, note func(string)) (*Edit, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	set := c.Settings()
+	set := c.settings(e)
 	rep := &Report{Checked: time.Now(), Left: set.Left()}
 	c.keepNotes(ctx, e)
 	if !set.Ads && !set.Sponsors { // both turned off: nothing to check it for

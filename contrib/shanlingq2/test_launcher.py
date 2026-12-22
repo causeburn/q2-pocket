@@ -44,11 +44,13 @@ def lines(path):
 
 with tempfile.TemporaryDirectory(prefix='q2-launcher-') as d:
     tmp = pathlib.Path(d)
-    card, t, env = rig(tmp, 'echo "$@" >> "$Q2_TEST/args"\n[ "$(wc -l < "$Q2_TEST/args")" -ge 3 ] && exit 0\nexit 1\n')
+    card, t, env = rig(tmp, 'cat /proc/$$/oom_score_adj >> "$Q2_TEST/oom"\necho "$@" >> "$Q2_TEST/args"\n[ "$(wc -l < "$Q2_TEST/args")" -ge 3 ] && exit 0\nexit 1\n')
     subprocess.run(['/bin/sh', str(card/'run')], env=env, check=True, timeout=10)
     wait(lambda: len(lines(tmp/'args')) == 3 and not (t/f'q2-{app}').exists(), 'the loop to end')
     assert lines(tmp/'args') == [f'-dir {card}'] * 3, lines(tmp/'args')
     assert lines(tmp/'sleeps') == ['5', '10'], lines(tmp/'sleeps')
+    if os.path.exists('/proc/self/oom_score_adj'):  # the app first out of memory, this loop as it was
+        assert lines(tmp/'oom') == ['1000'] * 3, lines(tmp/'oom')
     assert not list(t.iterdir()), list(t.iterdir())  # the pid, the copied app and launcher gone
 
 with tempfile.TemporaryDirectory(prefix='q2-launcher-') as d:
@@ -59,6 +61,10 @@ with tempfile.TemporaryDirectory(prefix='q2-launcher-') as d:
     subprocess.run(['/bin/sh', str(card/'run')], env=env, check=True, timeout=10)
     wait(lambda: lines(tmp/'starts') == ['start'], 'the app')
     subprocess.run(['/bin/sh', str(card/'run')], env=env, check=True, timeout=10)  # runs already
+    own = pathlib.Path('/proc/self/oom_score_adj')
+    if own.exists():
+        loop = pathlib.Path(f"/proc/{(t/f'q2-{app}').read_text().strip()}/oom_score_adj")
+        assert loop.read_text() == own.read_text(), loop.read_text()
     time.sleep(0.3)
     assert lines(tmp/'starts') == ['start'], lines(tmp/'starts')
     os.kill(int((t/f'q2-{app}').read_text()), signal.SIGTERM)
