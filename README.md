@@ -1,5 +1,9 @@
 # q2-pocket
 
+![Q2 Pocket on a Shanling Q2: syncs with Pocket Casts, plays offline, ad and sponsor setting controls](docs/q2-pocket.png)
+
+> This is Causeburn's fork of [group-a-study/q2-pocket](https://github.com/group-a-study/q2-pocket), which is where nearly all of this app comes from. See [What's different in this fork](#whats-different-in-this-fork).
+
 A podcast app for the **Shanling Q2** running [Q2 Pod](https://github.com/DiamondBond/q2-pod), with your **Pocket Casts** account and **no ads**. It does everything [q2-podcasts](https://github.com/m-d-e-v/q2-podcasts) does (subscribe by feed or search, download over Wi-Fi, play from the card's `Podcasts` folder, where Q2 Pod resumes each episode and keeps it out of your music library), and:
 
 - **Pocket Casts on the Q2**, as [pocketcli](https://github.com/foforivera/pocketcli) reads it from a computer: your podcasts, Up Next, In Progress, New Releases, Starred, History, uploaded Files and Discover, and where you are in each episode. By default the Q2 only takes your account's changes and sends none back (no places, no played marks, no Up Next changes), except what you ask for in Pocket itself (a star, Add to Up Next, a subscription); **Sync: Two-Way** sends the Q2's places, finished episodes and what it plays too.
@@ -9,9 +13,19 @@ A podcast app for the **Shanling Q2** running [Q2 Pod](https://github.com/Diamon
 
 It needs Q2 Pod with card apps (1.4.2 or later). Two things want newer Q2 Pod: Up Next playing straight through in order (firmware that lists `playlist` in `/tmp/q2-addon.caps`), and places moved on your phone arriving on the Q2 (`places`). [Q2 Podcast](https://github.com/group-a-study/q2-podcast) has both.
 
+## What's different in this fork
+
+It starts from the original's v1.20 and adds:
+
+- **The whole Podcasts list.** With more than 50 shows, the list on the Q2 stopped at the 50th. It now shows them all (v1.20.1).
+- **Episodes Per Show**, on **Ads & Sponsors**: how many of each show's newest episodes Pocket keeps in its lists, 500, 100, 50, 10, 3 or 1. Fewer leaves the Q2 more memory. Downloaded episodes always stay (v1.20.2).
+- **Less going on while you use it.** Ad checks wait while you're on Pocket's page, for 10 minutes at most, and shows refresh one at a time in the background (v1.20.3).
+
+[CHANGELOG.md](CHANGELOG.md) has every version.
+
 ## Install
 
-Download `q2-pocket-*.zip` from the latest release, power the Q2 off, and unzip it at the root of its microSD card: the card then has `.pocket/q2-pocket`, `.pocket/run`, `.pocket/q2app` and the icons. Put the card back and power the Q2 on. **Pocket** is then a row in **Streaming**. Once Q2 Pod's `sources.list` has a line for this repository (`group-a-study/q2-pocket Pocket`), **System settings → Apps** installs and updates it too.
+Download `q2-pocket-*.zip` from [this fork's latest release](https://github.com/causeburn/q2-pocket/releases/latest), power the Q2 off, and unzip it at the root of its microSD card: the card then has `.pocket/q2-pocket`, `.pocket/run`, `.pocket/q2app` and the icons. Put the card back and power the Q2 on. **Pocket** is then a row in **Streaming**. Once Q2 Pod's `sources.list` has a line for this repository (`causeburn/q2-pocket Pocket`), **System settings → Apps** installs and updates it too; a `group-a-study/q2-pocket` line is the original, without this fork's changes.
 
 ## Signing in
 
@@ -108,7 +122,7 @@ Go 1.22 or later and python3; no dependencies outside Go's standard library. Tes
     Q2POCKET_DAI=dir go test -tags realaudio -run TestReal -v ./internal/adfree   # labelled real episodes
     go test -tags live -run TestLive -v ./internal/pocketcasts                    # Pocket Casts' public API
 
-Pushing a tag `q2-vX.Y` that matches `cmd/q2-pocket/main.go`'s version builds and publishes the release.
+Pushing a tag such as `q2-v1.20.3` that matches `cmd/q2-pocket/main.go`'s version builds and publishes the release.
 
 ## License
 
