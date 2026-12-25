@@ -2,6 +2,8 @@
 
 ![Q2 Pocket on a Shanling Q2: syncs with Pocket Casts, plays offline, ad and sponsor setting controls](docs/q2-pocket.png)
 
+> **Unofficial app.** Q2 Pocket is not affiliated with, endorsed by or supported by Pocket Casts or its owner, Automattic. The Pocket Casts name belongs to them.
+
 > This is Causeburn's fork of [group-a-study/q2-pocket](https://github.com/group-a-study/q2-pocket), which is where nearly all of this app comes from. See [What's different in this fork](#whats-different-in-this-fork).
 
 A podcast app for the **Shanling Q2** running [Q2 Pod](https://github.com/DiamondBond/q2-pod), with your **Pocket Casts** account and **no ads**. It does everything [q2-podcasts](https://github.com/m-d-e-v/q2-podcasts) does (subscribe by feed or search, download over Wi-Fi, play from the card's `Podcasts` folder, where Q2 Pod resumes each episode and keeps it out of your music library), and:
